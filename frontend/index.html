@@ -1,0 +1,613 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PearlDeck — Pearl Mining Manager</title>
+  <link rel="stylesheet" href="css/style.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Ambient background glow -->
+    <div class="ambient-glow ambient-glow-1"></div>
+    <div class="ambient-glow ambient-glow-2"></div>
+
+    <!-- Left Sidebar -->
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-logo" aria-hidden="true">
+          <svg viewBox="0 0 40 40" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <defs>
+              <radialGradient id="pearlOrb" cx="35%" cy="30%" r="70%">
+                <stop offset="0%" stop-color="#ffffff" />
+                <stop offset="35%" stop-color="#99f6e4" />
+                <stop offset="72%" stop-color="#60a5fa" />
+                <stop offset="100%" stop-color="#7c3aed" />
+              </radialGradient>
+              <linearGradient id="shellArc" x1="4" y1="34" x2="36" y2="10" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stop-color="#38e8d5" />
+                <stop offset="100%" stop-color="#a78bfa" />
+              </linearGradient>
+            </defs>
+            <rect x="2" y="2" width="36" height="36" rx="11" fill="rgba(255,255,255,0.04)" stroke="url(#shellArc)" stroke-opacity="0.45" stroke-width="1.4"/>
+            <path d="M9 27C11.5 31.5 28.5 31.5 31 27" stroke="url(#shellArc)" stroke-width="2" stroke-linecap="round"/>
+            <circle cx="20" cy="18.5" r="8.5" fill="url(#pearlOrb)"/>
+            <ellipse cx="17.2" cy="15.2" rx="2.6" ry="1.5" transform="rotate(-25 17.2 15.2)" fill="white" fill-opacity="0.72"/>
+          </svg>
+        </div>
+        <div class="brand-text">
+          <div class="brand-title">PearlDeck</div>
+          <div class="brand-sub">PearlHash Manager <span id="appVersionBadge">v1.0.0</span></div>
+        </div>
+      </div>
+
+      <nav class="nav-list" role="tablist">
+        <button class="nav-item active" data-tab="dashboard">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>
+          <span>Dashboard</span>
+        </button>
+        <button class="nav-item" data-tab="gpu">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3"/></svg>
+          <span>GPU &amp; Tuning</span>
+        </button>
+        <button class="nav-item" data-tab="pool">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M2.5 12h19M12 2.5a15 15 0 0 1 0 19M12 2.5a15 15 0 0 0 0 19"/></svg>
+          <span>Pool &amp; Wallet</span>
+        </button>
+        <button class="nav-item" data-tab="console">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+          <span>Console &amp; Settings</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="rig-mini-card">
+          <div class="rig-mini-header">
+            <span class="rig-mini-label">ACTIVE GPU</span>
+            <span class="rig-mini-temp mono" id="sideGpuTemp">--°C</span>
+          </div>
+          <div class="rig-mini-name" id="sideGpuName">Detecting GPU...</div>
+          <div class="rig-mini-meta mono">
+            <span id="sideGpuPower">-- W</span>
+            <span class="dot-sep">·</span>
+            <span id="sideGpuVram">-- GB</span>
+          </div>
+        </div>
+
+        <button class="admin-pill" id="adminBadgeBtn" title="Administrator privileges are needed to lock GPU clocks">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
+          <span id="adminBadgeText">Standard Mode</span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- Main Workspace -->
+    <div class="main-area">
+      <!-- Persistent Top Bar -->
+      <header class="topbar">
+        <div class="topbar-left">
+          <h1 class="page-title" id="pageTitle">Dashboard</h1>
+          <div class="status-cluster">
+            <span class="status-pill stopped" id="statusPill">
+              <span class="status-dot"></span>
+              <span id="statusText">Stopped</span>
+            </span>
+            <span class="meta-pill mono" id="uptimePill">00:00:00</span>
+            <span class="meta-pill accent-soft" id="profilePill">Stock</span>
+          </div>
+        </div>
+
+        <div class="topbar-actions">
+          <div class="topbar-live-readout mono" id="topbarReadout">
+            <span id="topHashrate">0.00 TH/s</span>
+            <span class="dot-sep">·</span>
+            <span id="topPrice">PRL $--</span>
+          </div>
+          <button class="btn btn-ghost btn-icon" id="restartBtn" title="Restart miner with current settings" disabled>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>
+          </button>
+          <button class="btn btn-primary" id="toggleMineBtn">
+            <svg id="toggleMineIcon" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+            <span id="toggleMineLabel">Start Mining</span>
+          </button>
+        </div>
+      </header>
+
+      <!-- Scrollable View Container -->
+      <main class="content">
+        <!-- =================== TAB 1: DASHBOARD =================== -->
+        <section class="tab-view active" id="tab-dashboard">
+          <!-- Setup alert banner if miner or wallet missing -->
+          <div class="banner banner-warn hidden" id="setupBanner">
+            <div class="banner-body">
+              <strong id="setupBannerTitle">Setup incomplete</strong>
+              <span id="setupBannerDesc">Configure your SRBMiner-MULTI.exe path and Pearl wallet address to start mining.</span>
+            </div>
+            <button class="btn btn-sm btn-secondary" id="setupBannerAction">Configure</button>
+          </div>
+
+          <!-- 4 KPI Cards -->
+          <div class="kpi-grid">
+            <div class="card kpi-card kpi-pearl">
+              <div class="kpi-top">
+                <span class="kpi-label">Live Hashrate</span>
+                <span class="badge badge-aqua" id="kpiAlgoBadge">pearlhash</span>
+              </div>
+              <div class="kpi-value mono" id="kpiHashrate">0.00 <span class="unit">TH/s</span></div>
+              <div class="kpi-sub mono">
+                <span>1m: <b id="kpiHash1m">0.00</b></span>
+                <span>15m: <b id="kpiHash15m">0.00</b></span>
+              </div>
+              <div class="kpi-footer">
+                <span class="muted">Est. Daily</span>
+                <span class="mono positive" id="kpiEstDaily">-- PRL / day</span>
+              </div>
+            </div>
+
+            <div class="card kpi-card">
+              <div class="kpi-top">
+                <span class="kpi-label">GPU Thermals &amp; Power</span>
+                <span class="badge" id="kpiFanBadge">Fan --%</span>
+              </div>
+              <div class="kpi-value mono" id="kpiTemp">-- <span class="unit">°C</span></div>
+              <div class="progress-track thermal-track">
+                <div class="progress-fill" id="kpiTempBar" style="width: 0%"></div>
+              </div>
+              <div class="kpi-footer mono">
+                <span id="kpiPower">-- W</span>
+                <span id="kpiEfficiency">-- TH/W</span>
+              </div>
+            </div>
+
+            <div class="card kpi-card">
+              <div class="kpi-top">
+                <span class="kpi-label">Shares &amp; Connection</span>
+                <span class="badge" id="kpiTlsBadge">TLS</span>
+              </div>
+              <div class="kpi-value mono">
+                <span class="positive" id="kpiAccepted">0</span>
+                <span class="slash">/</span>
+                <span class="danger" id="kpiRejected">0</span>
+              </div>
+              <div class="kpi-sub mono">
+                <span>Accept: <b id="kpiAcceptPct">100%</b></span>
+                <span>HW Err: <b id="kpiHwErr">0</b></span>
+              </div>
+              <div class="kpi-footer mono">
+                <span class="truncate" id="kpiPoolHost">Not connected</span>
+                <span id="kpiLatency">-- ms</span>
+              </div>
+            </div>
+
+            <div class="card kpi-card">
+              <div class="kpi-top">
+                <span class="kpi-label">Pool Payout</span>
+                <button class="link-btn" id="kpiOpenPoolBtn">Pool ↗</button>
+              </div>
+              <div class="kpi-value mono" id="kpiPendingPrl">0.0000 <span class="unit">PRL</span></div>
+              <div class="progress-track">
+                <div class="progress-fill progress-pearl" id="kpiPayoutBar" style="width: 0%"></div>
+              </div>
+              <div class="kpi-footer mono">
+                <span id="kpiPayoutPct">0% of 1.0 PRL</span>
+                <span>Paid: <b id="kpiPaidPrl">0.00</b></span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Telemetry Live Chart -->
+          <div class="card chart-card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Live Telemetry</h2>
+                <p class="card-sub">Real-time session performance sampled every 2 seconds</p>
+              </div>
+              <div class="segmented" id="chartMetricTabs">
+                <button class="seg-btn active" data-metric="hashrateTh">Hashrate (TH/s)</button>
+                <button class="seg-btn" data-metric="tempC">Temp (°C)</button>
+                <button class="seg-btn" data-metric="powerW">Power (W)</button>
+              </div>
+            </div>
+            <div class="chart-wrap" id="telemetryChartWrap">
+              <svg id="telemetrySvg" viewBox="0 0 840 220" preserveAspectRatio="none"></svg>
+              <div class="chart-tooltip hidden mono" id="chartTooltip"></div>
+            </div>
+          </div>
+
+          <!-- Bottom Row: Quick Controls + Mini Console -->
+          <div class="two-col">
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h2 class="card-title">Quick Controls</h2>
+                  <p class="card-sub">Switch pool or tuning profile in one click</p>
+                </div>
+              </div>
+              <div class="quick-form">
+                <div class="form-row">
+                  <label for="quickPoolSelect">Mining Pool</label>
+                  <select id="quickPoolSelect"></select>
+                </div>
+                <div class="form-row">
+                  <label for="quickTuningSelect">GPU Tuning Profile</label>
+                  <select id="quickTuningSelect"></select>
+                </div>
+                <div class="quick-actions">
+                  <button class="btn btn-secondary btn-sm" id="quickSyncBatBtn">Sync .bat File</button>
+                  <button class="btn btn-secondary btn-sm" id="quickOpenOysterBtn">Open Oyster CLI</button>
+                  <button class="btn btn-secondary btn-sm" id="quickOpenPoolBtn">Open Pool Web ↗</button>
+                </div>
+                <div class="profit-strip" id="profitStrip">
+                  <div>
+                    <span class="muted">Net Est. / Day</span>
+                    <strong class="mono" id="dashNetUsd">--</strong>
+                  </div>
+                  <div>
+                    <span class="muted">Power Cost / Day</span>
+                    <strong class="mono" id="dashPowerCost">--</strong>
+                  </div>
+                  <div>
+                    <span class="muted">Network Height</span>
+                    <strong class="mono" id="dashNetHeight">--</strong>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="card console-preview-card">
+              <div class="card-header">
+                <div>
+                  <h2 class="card-title">Live Miner Feed</h2>
+                  <p class="card-sub">Latest output from SRBMiner-MULTI</p>
+                </div>
+                <button class="link-btn" id="expandConsoleBtn">Full Console →</button>
+              </div>
+              <div class="console-box mini mono" id="miniConsole">
+                <div class="console-empty">Miner is idle. Click <b>Start Mining</b> to begin.</div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- =================== TAB 2: GPU & TUNING =================== -->
+        <section class="tab-view" id="tab-gpu">
+          <div class="banner banner-info hidden" id="adminTuneBanner">
+            <div class="banner-body">
+              <strong>Administrator privileges required for clock locks</strong>
+              <span>NVML memory/core clock locks (like <code>810 MHz</code> VRAM) require running PearlDeck as Administrator. Stock mode works without elevation.</span>
+            </div>
+            <button class="btn btn-sm btn-primary" id="relaunchAdminBtn">Relaunch as Admin</button>
+          </div>
+
+          <!-- Detected GPU Hardware Card -->
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Detected NVIDIA Hardware</h2>
+                <p class="card-sub">Polled continuously via NVML / nvidia-smi — active even when mining is stopped</p>
+              </div>
+              <span class="badge badge-aqua mono" id="gpuDriverBadge">Driver --</span>
+            </div>
+            <div id="gpuDeviceList" class="gpu-device-list">
+              <div class="empty-state">Probing GPU hardware...</div>
+            </div>
+          </div>
+
+          <!-- Tuning Presets -->
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">PearlHash Efficiency Profiles</h2>
+                <p class="card-sub">PearlHash is core/tensor-bound — locking VRAM to 810 or 405 MHz saves significant power on RTX 2000–5000 GPUs</p>
+              </div>
+            </div>
+            <div class="preset-grid" id="tuningPresetGrid"></div>
+          </div>
+
+          <!-- Fine Tuning Parameters -->
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Manual Tuning &amp; Thermal Safety</h2>
+                <p class="card-sub">Leave clock/power fields at <code>0</code> to keep stock defaults</p>
+              </div>
+            </div>
+            <div class="form-grid-3">
+              <div class="field">
+                <label for="tuneMemClock">Memory Clock Lock (MHz)</label>
+                <input type="number" id="tuneMemClock" min="0" max="12000" step="5" placeholder="0 = stock (e.g. 810)" />
+                <small>RTX 2080 sweet spot: 810 or 405</small>
+              </div>
+              <div class="field">
+                <label for="tuneCoreClock">Core Clock Lock (MHz)</label>
+                <input type="number" id="tuneCoreClock" min="0" max="3500" step="15" placeholder="0 = stock" />
+                <small>Fixed core frequency (0 = automatic)</small>
+              </div>
+              <div class="field">
+                <label for="tuneCoreOffset">Core Clock Offset (MHz)</label>
+                <input type="number" id="tuneCoreOffset" min="-500" max="500" step="15" placeholder="0" />
+                <small>Signed offset (e.g. +100)</small>
+              </div>
+              <div class="field">
+                <label for="tunePowerLimit">Power Limit (Watts)</label>
+                <input type="number" id="tunePowerLimit" min="0" max="600" step="5" placeholder="0 = default" />
+                <small>Hardware power cap (e.g. 170)</small>
+              </div>
+              <div class="field">
+                <label for="tuneFanSpeed">Fixed Fan Speed (%)</label>
+                <input type="number" id="tuneFanSpeed" min="0" max="100" step="5" placeholder="0 = auto" />
+                <small>0 uses automatic GPU fan curve</small>
+              </div>
+              <div class="field">
+                <label for="tuneTempLimit">Thermal Stop Limit (°C)</label>
+                <input type="number" id="tuneTempLimit" min="55" max="95" step="1" placeholder="83" />
+                <small>Stops GPU thread if exceeded</small>
+              </div>
+            </div>
+
+            <div class="form-grid-2 mt-16">
+              <div class="field">
+                <label for="tuneGpuIds">GPU IDs (optional)</label>
+                <input type="text" id="tuneGpuIds" placeholder="Leave blank for all GPUs (e.g. 0)" />
+              </div>
+              <div class="field">
+                <label for="tuneExtraArgs">Extra SRBMiner Flags (optional)</label>
+                <input type="text" id="tuneExtraArgs" placeholder="e.g. --gpu-vddc-offset -25" />
+              </div>
+            </div>
+
+            <div class="toggle-row mt-16">
+              <label class="switch-label">
+                <input type="checkbox" id="tuneResetOc" />
+                <span class="switch-track"></span>
+                <span>Reset GPU clocks &amp; power limit automatically on miner exit (<code>--gpu-reset-oc</code>)</span>
+              </label>
+            </div>
+
+            <div class="action-bar mt-20">
+              <button class="btn btn-secondary" id="saveTuningBtn">Save Tuning</button>
+              <button class="btn btn-primary" id="saveRestartTuningBtn">Save &amp; Restart Miner</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- =================== TAB 3: POOL & WALLET =================== -->
+        <section class="tab-view" id="tab-pool">
+          <!-- Pool Presets -->
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Pearl Mining Pools</h2>
+                <p class="card-sub">Select a low-latency regional endpoint with TLS encryption and automatic failover</p>
+              </div>
+              <button class="btn btn-sm btn-secondary" id="refreshPoolBtn">Refresh Live Stats</button>
+            </div>
+            <div class="preset-grid" id="poolPresetGrid"></div>
+          </div>
+
+          <div class="two-col">
+            <!-- Pool Connection & Wallet Form -->
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h2 class="card-title">Pool &amp; Payout Configuration</h2>
+                  <p class="card-sub">Rewards are sent directly to your self-custodial Pearl Taproot address</p>
+                </div>
+              </div>
+
+              <div class="field">
+                <label for="walletAddrInput">Pearl Payout Address (<code>prl1p...</code>)</label>
+                <div class="input-group">
+                  <input type="text" id="walletAddrInput" class="mono" placeholder="prl1p..." />
+                  <button class="btn btn-secondary btn-sm" id="copyWalletBtn" title="Copy address">Copy</button>
+                </div>
+                <div class="oyster-helper">
+                  <span class="oyster-status" id="oysterStatusText">Checking local Oyster wallet...</span>
+                  <div class="oyster-btns">
+                    <button class="btn btn-xs btn-secondary" id="fetchOysterBtn">Fetch from Oyster</button>
+                    <button class="btn btn-xs btn-ghost" id="openOysterCliBtn">Open oystercli</button>
+                  </div>
+                </div>
+                <div id="oysterAddrChips" class="chip-row hidden"></div>
+              </div>
+
+              <div class="form-grid-2 mt-14">
+                <div class="field">
+                  <label for="primaryPoolInput">Primary Pool (host:port)</label>
+                  <input type="text" id="primaryPoolInput" class="mono" placeholder="fr.pearl.herominers.com:1200" />
+                </div>
+                <div class="field">
+                  <label for="failoverPoolInput">Failover Pool (optional)</label>
+                  <input type="text" id="failoverPoolInput" class="mono" placeholder="de.pearl.herominers.com:1200" />
+                </div>
+                <div class="field">
+                  <label for="workerNameInput">Worker Name</label>
+                  <input type="text" id="workerNameInput" placeholder="rtx2080" />
+                </div>
+                <div class="field">
+                  <label for="poolPasswordInput">Pool Password / Static Diff (optional)</label>
+                  <input type="text" id="poolPasswordInput" placeholder="Leave blank for auto-diff" />
+                </div>
+              </div>
+
+              <div class="form-grid-2 mt-14">
+                <div class="toggle-row">
+                  <label class="switch-label">
+                    <input type="checkbox" id="useTlsToggle" />
+                    <span class="switch-track"></span>
+                    <span>Encrypt Stratum with TLS</span>
+                  </label>
+                </div>
+                <div class="field">
+                  <label for="electricityCostInput">Electricity Cost (USD / kWh)</label>
+                  <input type="number" id="electricityCostInput" min="0" max="2" step="0.01" placeholder="0.20" />
+                </div>
+              </div>
+
+              <div class="action-bar mt-20">
+                <button class="btn btn-secondary" id="savePoolBtn">Save Pool Settings</button>
+                <button class="btn btn-primary" id="saveRestartPoolBtn">Save &amp; Restart Miner</button>
+              </div>
+            </div>
+
+            <!-- Live Pool & Network Stats -->
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h2 class="card-title">Live Pool &amp; Network Overview</h2>
+                  <p class="card-sub" id="poolLastUpdated">Fetching live Pearl stats...</p>
+                </div>
+                <button class="btn btn-sm btn-secondary" id="openPoolDashBtn">Open Web Dashboard ↗</button>
+              </div>
+
+              <div class="stat-list">
+                <div class="stat-row">
+                  <span>PRL Market Price</span>
+                  <strong class="mono positive" id="netPriceUsd">--</strong>
+                </div>
+                <div class="stat-row">
+                  <span>Network Block Height</span>
+                  <strong class="mono" id="netHeight">--</strong>
+                </div>
+                <div class="stat-row">
+                  <span>Network Hashrate</span>
+                  <strong class="mono" id="netHashrate">--</strong>
+                </div>
+                <div class="stat-row">
+                  <span>Block Reward</span>
+                  <strong class="mono" id="netBlockReward">--</strong>
+                </div>
+                <div class="stat-row">
+                  <span>Pool Hashrate / Fee</span>
+                  <strong class="mono" id="poolHashAndFee">--</strong>
+                </div>
+                <div class="stat-row">
+                  <span>Pool Miners / Workers</span>
+                  <strong class="mono" id="poolMinersWorkers">--</strong>
+                </div>
+                <div class="stat-row">
+                  <span>Est. Yield per TH/s</span>
+                  <strong class="mono accent" id="poolEstPerTh">--</strong>
+                </div>
+              </div>
+
+              <div class="divider"></div>
+
+              <div class="wallet-pool-summary">
+                <div class="mini-stat">
+                  <span class="muted">Pending Balance</span>
+                  <strong class="mono" id="poolPendingVal">0.0000 PRL</strong>
+                </div>
+                <div class="mini-stat">
+                  <span class="muted">Total Paid</span>
+                  <strong class="mono" id="poolPaidVal">0.0000 PRL</strong>
+                </div>
+                <div class="mini-stat">
+                  <span class="muted">Pool Reported Rate</span>
+                  <strong class="mono" id="poolAddrRate">0.00 TH/s</strong>
+                </div>
+              </div>
+
+              <div class="progress-track mt-12">
+                <div class="progress-fill progress-pearl" id="poolPayoutBar" style="width: 0%"></div>
+              </div>
+              <div class="payout-caption mono" id="poolPayoutCaption">0% toward 1.00 PRL minimum payout</div>
+
+              <div id="poolWorkersBox" class="workers-box mt-14 hidden">
+                <div class="workers-title">Pool Workers</div>
+                <div id="poolWorkersList"></div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- =================== TAB 4: CONSOLE & SETTINGS =================== -->
+        <section class="tab-view" id="tab-console">
+          <!-- Full Live Console -->
+          <div class="card console-card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">SRBMiner-MULTI Live Console</h2>
+                <p class="card-sub">Streaming live process output with colorized status parsing</p>
+              </div>
+              <div class="console-controls">
+                <input type="text" id="logFilterInput" class="input-sm" placeholder="Filter logs..." />
+                <label class="inline-check">
+                  <input type="checkbox" id="autoScrollCheck" checked />
+                  <span>Auto-scroll</span>
+                </label>
+                <button class="btn btn-xs btn-secondary" id="copyLogsBtn">Copy</button>
+                <button class="btn btn-xs btn-ghost" id="clearLogsBtn">Clear</button>
+              </div>
+            </div>
+            <div class="console-box full mono" id="fullConsole">
+              <div class="console-empty">No logs yet. Start mining to stream live output.</div>
+            </div>
+          </div>
+
+          <!-- Command Preview & App Settings -->
+          <div class="two-col">
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h2 class="card-title">Miner Binary &amp; App Preferences</h2>
+                  <p class="card-sub">Settings are persisted in <code>%LOCALAPPDATA%\PearlDeck\config.json</code></p>
+                </div>
+              </div>
+
+              <div class="field">
+                <label for="minerPathInput">SRBMiner-MULTI Executable Path</label>
+                <div class="input-group">
+                  <input type="text" id="minerPathInput" class="mono" placeholder="C:\Users\...\SRBMiner-MULTI.exe" />
+                  <button class="btn btn-secondary btn-sm" id="browseMinerBtn">Browse...</button>
+                </div>
+              </div>
+
+              <div class="form-grid-2 mt-14">
+                <div class="field">
+                  <label for="apiPortInput">Local SRBMiner API Port</label>
+                  <input type="number" id="apiPortInput" min="1024" max="65535" value="21550" />
+                </div>
+                <div class="toggle-row align-end">
+                  <label class="switch-label">
+                    <input type="checkbox" id="autoStartToggle" />
+                    <span class="switch-track"></span>
+                    <span>Auto-start mining when PearlDeck opens</span>
+                  </label>
+                </div>
+              </div>
+
+              <div class="action-bar mt-20">
+                <button class="btn btn-primary" id="saveSettingsBtn">Save Settings</button>
+                <button class="btn btn-secondary" id="openMinerFolderBtn">Open Miner Folder</button>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <h2 class="card-title">Command Line &amp; Script Sync</h2>
+                  <p class="card-sub">Exact arguments launched by PearlDeck (and exportable to <code>.bat</code>)</p>
+                </div>
+              </div>
+              <pre class="cmd-preview mono" id="cmdPreviewBox">Configure pool and wallet to preview command...</pre>
+              <div class="action-bar mt-14">
+                <button class="btn btn-secondary" id="copyCmdBtn">Copy Command</button>
+                <button class="btn btn-secondary" id="exportBatBtn">Sync start-pearl-mining.bat</button>
+              </div>
+              <p class="note-muted mt-12">
+                Note: PearlDeck binds SRBMiner-MULTI to a Windows Job Object so closing PearlDeck automatically stops the miner cleanly with zero orphan GPU processes.
+              </p>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- Toast Stack -->
+  <div class="toast-stack" id="toastStack"></div>
+
+  <script src="js/app.js"></script>
+</body>
+</html>
