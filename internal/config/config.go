@@ -72,6 +72,7 @@ type Config struct {
 	// App preferences
 	AutoStartMining bool    `json:"autoStartMining"`
 	ElectricityCost float64 `json:"electricityCost"` // USD/kWh for net profit estimate
+	TargetPowerW    float64 `json:"targetPowerW"`    // Optional power ceiling reference line (e.g. 68W)
 }
 
 // PoolPresets returns the curated Pearl mining pool presets.
@@ -306,6 +307,7 @@ func DefaultConfig() Config {
 		ResetOC:         false,
 		AutoStartMining: false,
 		ElectricityCost: 0.20,
+		TargetPowerW:    68,
 	}
 }
 
@@ -343,10 +345,65 @@ func Load() (Config, error) {
 	if cfg.APIPort <= 0 || cfg.APIPort > 65535 {
 		cfg.APIPort = 21550
 	}
+	if cfg.TargetPowerW <= 0 {
+		cfg.TargetPowerW = 68
+	}
 	if cfg.MinerPath == "" {
 		cfg.MinerPath = DetectMinerPath()
 	}
+	cfg.NormalizePresets()
 	return cfg, nil
+}
+
+// NormalizePresets keeps TuningPresetID and PoolPresetID consistent with actual values.
+func (c *Config) NormalizePresets() {
+	matchedTuning := "custom"
+	if strings.TrimSpace(c.ExtraArgs) == "" && strings.TrimSpace(c.GPUIDs) == "" {
+		for _, p := range TuningPresets() {
+			if p.ID == "custom" {
+				continue
+			}
+			if c.CoreClock == p.CoreClock &&
+				c.CoreOffset == p.CoreOffset &&
+				c.MemClock == p.MemClock &&
+				c.VddcOffset == p.VddcOffset &&
+				c.PowerLimit == p.PowerLimit &&
+				c.FanSpeed == p.FanSpeed &&
+				c.TempLimit == p.TempLimit &&
+				c.ResetOC == p.ResetOC {
+				matchedTuning = p.ID
+				break
+			}
+		}
+	}
+	c.TuningPresetID = matchedTuning
+
+	matchedPool := "custom"
+	primary := strings.ToLower(strings.TrimSpace(c.PrimaryPool))
+	failover := strings.ToLower(strings.TrimSpace(c.FailoverPool))
+	for _, p := range PoolPresets() {
+		if p.ID == "custom" {
+			continue
+		}
+		if primary == strings.ToLower(p.PrimaryPool) &&
+			failover == strings.ToLower(p.FailoverPool) &&
+			c.UseTLS == p.UseTLS {
+			matchedPool = p.ID
+			c.PoolProvider = p.Provider
+			break
+		}
+	}
+	c.PoolPresetID = matchedPool
+	if matchedPool == "custom" {
+		switch {
+		case strings.Contains(primary, "herominers"):
+			c.PoolProvider = "herominers"
+		case strings.Contains(primary, "kryptex"):
+			c.PoolProvider = "kryptex"
+		default:
+			c.PoolProvider = "custom"
+		}
+	}
 }
 
 // Save writes cfg atomically to config.json.

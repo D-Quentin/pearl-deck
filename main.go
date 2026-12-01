@@ -28,7 +28,7 @@ func main() {
 		Height:           820,
 		MinWidth:         1020,
 		MinHeight:        680,
-		BackgroundColour: &options.RGBA{R: 10, G: 14, B: 23, A: 255},
+		BackgroundColour: &options.RGBA{R: 10, G: 11, B: 14, A: 255},
 		AssetServer: &assetserver.Options{
 			Assets: frontendFS,
 		},
@@ -42,10 +42,10 @@ func main() {
 			WindowIsTranslucent:  false,
 			Theme:                windows.Dark,
 			CustomTheme: &windows.ThemeSettings{
-				DarkModeTitleBar:         windows.RGB(10, 14, 23),
-				DarkModeTitleBarInactive: windows.RGB(14, 19, 31),
-				DarkModeTitleText:        windows.RGB(238, 244, 255),
-				DarkModeBorder:           windows.RGB(32, 46, 72),
+				DarkModeTitleBar:         windows.RGB(10, 11, 14),
+				DarkModeTitleBarInactive: windows.RGB(14, 16, 21),
+				DarkModeTitleText:        windows.RGB(243, 245, 248),
+				DarkModeBorder:           windows.RGB(28, 32, 42),
 			},
 		},
 	})

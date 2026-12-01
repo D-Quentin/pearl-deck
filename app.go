@@ -69,7 +69,7 @@ type BootstrapData struct {
 	CommandPreview string                 `json:"commandPreview"`
 }
 
-const appVersion = "1.1.0"
+const appVersion = "1.2.0"
 
 // App is the main Wails-bound backend controller.
 type App struct {
@@ -367,6 +367,10 @@ func (a *App) SaveConfig(cfg config.Config) (config.Config, error) {
 	cfg.WalletAddr = strings.TrimSpace(cfg.WalletAddr)
 	cfg.WorkerName = strings.TrimSpace(cfg.WorkerName)
 	cfg.PoolPassword = strings.TrimSpace(cfg.PoolPassword)
+	if cfg.TargetPowerW <= 0 {
+		cfg.TargetPowerW = 68
+	}
+	cfg.NormalizePresets()
 
 	if err := config.Save(cfg); err != nil {
 		return cfg, err
@@ -492,6 +496,7 @@ func (a *App) StartAutoTune(targetPowerW float64) error {
 
 	go func() {
 		_ = a.tuner.Run(baseCtx, cfg, a.manager, targetPowerW, func(winCfg config.Config, win tuner.StepResult) {
+			winCfg.TargetPowerW = targetPowerW
 			saved, err := a.SaveConfig(winCfg)
 			if err == nil {
 				if a.ctx != nil {

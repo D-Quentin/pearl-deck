@@ -90,3 +90,32 @@ func TestNeedsAdminForOC(t *testing.T) {
 		t.Errorf("vddc offset should require admin")
 	}
 }
+
+func TestNormalizePresetsKeepsBuiltInPreset(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.TuningPresetID = "custom" // simulate stale custom tag on stock values
+	cfg.NormalizePresets()
+	if cfg.TuningPresetID != "stock" {
+		t.Errorf("expected stock, got %q", cfg.TuningPresetID)
+	}
+
+	// Applying Quiet <70W Starter values should resolve to silent-70w even if caller passed custom.
+	cfg.CoreClock = 1110
+	cfg.CoreOffset = 150
+	cfg.MemClock = 405
+	cfg.VddcOffset = -50
+	cfg.TempLimit = 75
+	cfg.ResetOC = true
+	cfg.TuningPresetID = "custom"
+	cfg.NormalizePresets()
+	if cfg.TuningPresetID != "silent-70w" {
+		t.Errorf("expected silent-70w, got %q", cfg.TuningPresetID)
+	}
+
+	// Tweaking one clock away from presets should resolve to custom.
+	cfg.CoreClock = 1155
+	cfg.NormalizePresets()
+	if cfg.TuningPresetID != "custom" {
+		t.Errorf("expected custom after tweak, got %q", cfg.TuningPresetID)
+	}
+}

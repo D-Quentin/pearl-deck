@@ -12,8 +12,8 @@
     tuner: null,
     logs: [],
     activeTab: 'dashboard',
-    chartMetric: 'hashrateTh',
     logFilter: '',
+    hoverIdx: null,
   };
 
   const tabTitles = {
@@ -37,10 +37,9 @@
     stack.appendChild(el);
     setTimeout(() => {
       el.style.opacity = '0';
-      el.style.transform = 'translateY(6px)';
-      el.style.transition = 'all 0.2s ease';
+      el.style.transition = 'opacity 0.2s ease';
       setTimeout(() => el.remove(), 220);
-    }, 3400);
+    }, 3200);
   }
 
   function formatUptime(secs) {
@@ -63,6 +62,15 @@
     return `${val.toFixed(2)} ${units[idx]}`;
   }
 
+  function formatTimeShort(unixSec) {
+    if (!unixSec) return '';
+    return new Date(unixSec * 1000).toLocaleTimeString([], {
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    });
+  }
+
   function switchTab(tabId) {
     appState.activeTab = tabId;
     document.querySelectorAll('.nav-item').forEach((btn) => {
@@ -73,11 +81,381 @@
     });
     $('pageTitle').textContent = tabTitles[tabId] || 'PearlDeck';
     if (tabId === 'dashboard') {
-      renderChart();
+      requestAnimationFrame(renderAllCharts);
     }
   }
 
-  // ---------- Renderers ----------
+  // ---------- HiDPI Synchronized Canvas Chart Engine ----------
+
+  function niceStep(range, targetTicks) {
+    const rough = range / Math.max(1, targetTicks);
+    const mag = Math.pow(10, Math.floor(Math.log10(Math.max(rough, 1e-6))));
+    const norm = rough / mag;
+    let step;
+    if (norm <= 1) step = 1;
+    else if (norm <= 2) step = 2;
+    else if (norm <= 2.5) step = 2.5;
+    else if (norm <= 5) step = 5;
+    else step = 10;
+    return step * mag;
+  }
+
+  function computeScale(values, opts) {
+    const nonZeroMax = values.length ? Math.max(...values) : 0;
+    const rawMin = values.length ? Math.min(...values) : 0;
+
+    let minVal = opts.fixedMin !== undefined ? opts.fixedMin : rawMin;
+    let maxVal = Math.max(nonZeroMax, opts.minCeiling || 10);
+    if (opts.includeRef && opts.refValue > 0 && maxVal < opts.refValue * 1.15) {
+      maxVal = opts.refValue * 1.15;
+    }
+
+    if (opts.fixedMin === undefined) {
+      minVal = Math.max(0, Math.floor((rawMin - 5) / 10) * 10);
+    }
+    const step = niceStep(Math.max(maxVal - minVal, 1), 4);
+    const niceMin = Math.floor(minVal / step) * step;
+    let niceMax = Math.ceil((maxVal * 1.06) / step) * step;
+    if (niceMax <= niceMin) niceMax = niceMin + step * 4;
+
+    const ticks = [];
+    for (let v = niceMin; v <= niceMax + step * 0.001; v += step) {
+      ticks.push(Math.round(v * 100) / 100);
+    }
+    return { min: niceMin, max: niceMax, ticks };
+  }
+
+  // Fritsch-Carlson monotone cubic spline for smooth, overshoot-free curves.
+  function traceMonotonePath(ctx, pts) {
+    const n = pts.length;
+    if (n === 0) return;
+    ctx.moveTo(pts[0].x, pts[0].y);
+    if (n === 1) return;
+    if (n === 2) {
+      ctx.lineTo(pts[1].x, pts[1].y);
+      return;
+    }
+
+    const dx = new Array(n - 1);
+    const dy = new Array(n - 1);
+    const slope = new Array(n - 1);
+    for (let i = 0; i < n - 1; i++) {
+      dx[i] = pts[i + 1].x - pts[i].x;
+      dy[i] = pts[i + 1].y - pts[i].y;
+      slope[i] = dx[i] !== 0 ? dy[i] / dx[i] : 0;
+    }
+
+    const m = new Array(n);
+    m[0] = slope[0];
+    m[n - 1] = slope[n - 2];
+    for (let i = 1; i < n - 1; i++) {
+      if (slope[i - 1] * slope[i] <= 0) {
+        m[i] = 0;
+      } else {
+        m[i] = (slope[i - 1] + slope[i]) / 2;
+      }
+    }
+
+    for (let i = 0; i < n - 1; i++) {
+      if (slope[i] === 0) {
+        m[i] = 0;
+        m[i + 1] = 0;
+      } else {
+        const a = m[i] / slope[i];
+        const b = m[i + 1] / slope[i];
+        const h = Math.hypot(a, b);
+        if (h > 3) {
+          const t = 3 / h;
+          m[i] = t * a * slope[i];
+          m[i + 1] = t * b * slope[i];
+        }
+      }
+    }
+
+    for (let i = 0; i < n - 1; i++) {
+      const h = dx[i] / 3;
+      const cp1x = pts[i].x + h;
+      const cp1y = pts[i].y + m[i] * h;
+      const cp2x = pts[i + 1].x - h;
+      const cp2y = pts[i + 1].y - m[i + 1] * h;
+      ctx.bezierCurveTo(cp1x, cp1y, cp2x, cp2y, pts[i + 1].x, pts[i + 1].y);
+    }
+  }
+
+  function renderMetricCanvas(canvasId, tipId, history, spec) {
+    const canvas = $(canvasId);
+    const tip = $(tipId);
+    if (!canvas) return;
+    const wrap = canvas.parentElement;
+    const rect = wrap.getBoundingClientRect();
+    if (rect.width < 20 || rect.height < 20) return;
+
+    const dpr = Math.min(window.devicePixelRatio || 1, 2.5);
+    const W = rect.width;
+    const H = rect.height;
+    const targetW = Math.round(W * dpr);
+    const targetH = Math.round(H * dpr);
+    if (canvas.width !== targetW || canvas.height !== targetH) {
+      canvas.width = targetW;
+      canvas.height = targetH;
+    }
+
+    const ctx = canvas.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, W, H);
+
+    const padL = 38;
+    const padR = 12;
+    const padT = 12;
+    const padB = 22;
+    const plotW = W - padL - padR;
+    const plotH = H - padT - padB;
+
+    const values = history.map((pt) => Number(pt[spec.key] || 0));
+    const scale = computeScale(values, spec);
+    const span = Math.max(1e-6, scale.max - scale.min);
+    const yOf = (val) => padT + plotH - ((val - scale.min) / span) * plotH;
+
+    // Horizontal grid & Y labels
+    ctx.font = '10px "Cascadia Mono", Consolas, monospace';
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'middle';
+    for (const tick of scale.ticks) {
+      const y = Math.round(yOf(tick)) + 0.5;
+      if (y < padT - 2 || y > padT + plotH + 2) continue;
+      ctx.beginPath();
+      ctx.strokeStyle = '#1b202c';
+      ctx.lineWidth = 1;
+      ctx.setLineDash([2, 3]);
+      ctx.moveTo(padL, y);
+      ctx.lineTo(W - padR, y);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      ctx.fillStyle = '#5a6378';
+      ctx.fillText(spec.formatTick(tick), padL - 6, y);
+    }
+
+    // Optional reference line (e.g., 68W power ceiling or thermal cap)
+    if (spec.refValue > 0 && spec.refValue >= scale.min && spec.refValue <= scale.max) {
+      const ry = Math.round(yOf(spec.refValue)) + 0.5;
+      ctx.beginPath();
+      ctx.strokeStyle = spec.refColor || 'rgba(245, 158, 11, 0.45)';
+      ctx.lineWidth = 1;
+      ctx.setLineDash([4, 4]);
+      ctx.moveTo(padL, ry);
+      ctx.lineTo(W - padR, ry);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      if (spec.refLabel) {
+        ctx.font = '9.5px "Cascadia Mono", Consolas, monospace';
+        ctx.textAlign = 'right';
+        ctx.textBaseline = 'bottom';
+        ctx.fillStyle = spec.refLabelColor || '#94a3b8';
+        ctx.fillText(spec.refLabel, W - padR - 2, ry - 3);
+      }
+    }
+
+    if (history.length < 2) {
+      ctx.font = '11.5px "Segoe UI", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillStyle = '#5a6378';
+      ctx.fillText('Sampling live data...', padL + plotW / 2, padT + plotH / 2);
+      tip.classList.add('hidden');
+      return;
+    }
+
+    const pts = history.map((pt, i) => ({
+      x: padL + (i / (history.length - 1)) * plotW,
+      y: yOf(Number(pt[spec.key] || 0)),
+      v: Number(pt[spec.key] || 0),
+      ts: pt.ts,
+    }));
+
+    // Subtle vertical fill under monotone curve
+    ctx.save();
+    ctx.beginPath();
+    traceMonotonePath(ctx, pts);
+    ctx.lineTo(pts[pts.length - 1].x, padT + plotH);
+    ctx.lineTo(pts[0].x, padT + plotH);
+    ctx.closePath();
+    const grad = ctx.createLinearGradient(0, padT, 0, padT + plotH);
+    grad.addColorStop(0, spec.fillTop);
+    grad.addColorStop(1, 'rgba(14, 17, 23, 0)');
+    ctx.fillStyle = grad;
+    ctx.fill();
+    ctx.restore();
+
+    // Main curve stroke
+    ctx.save();
+    ctx.beginPath();
+    traceMonotonePath(ctx, pts);
+    ctx.strokeStyle = spec.stroke;
+    ctx.lineWidth = 1.8;
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+    ctx.stroke();
+    ctx.restore();
+
+    // Bottom time labels
+    ctx.font = '9.5px "Cascadia Mono", Consolas, monospace';
+    ctx.fillStyle = '#5a6378';
+    ctx.textBaseline = 'alphabetic';
+    ctx.textAlign = 'left';
+    ctx.fillText(formatTimeShort(pts[0].ts), padL, H - 5);
+    ctx.textAlign = 'right';
+    ctx.fillText(formatTimeShort(pts[pts.length - 1].ts), W - padR, H - 5);
+
+    // Active hover crosshair or latest live dot
+    const hi = appState.hoverIdx;
+    if (hi !== null && hi >= 0 && hi < pts.length) {
+      const p = pts[hi];
+      ctx.beginPath();
+      ctx.strokeStyle = 'rgba(241, 244, 249, 0.25)';
+      ctx.lineWidth = 1;
+      ctx.moveTo(Math.round(p.x) + 0.5, padT);
+      ctx.lineTo(Math.round(p.x) + 0.5, padT + plotH);
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, 4, 0, Math.PI * 2);
+      ctx.fillStyle = spec.stroke;
+      ctx.fill();
+      ctx.lineWidth = 1.8;
+      ctx.strokeStyle = '#0e1117';
+      ctx.stroke();
+
+      tip.textContent = `${formatTimeShort(p.ts)} · ${p.v.toFixed(spec.decimals)} ${spec.unit}`;
+      tip.classList.remove('hidden');
+      const tipW = tip.offsetWidth || 120;
+      const left = Math.min(W - tipW - 6, Math.max(padL, p.x - tipW / 2));
+      const top = Math.max(6, Math.min(padT + plotH - 26, p.y - 28));
+      tip.style.left = `${left}px`;
+      tip.style.top = `${top}px`;
+    } else {
+      tip.classList.add('hidden');
+      const last = pts[pts.length - 1];
+      ctx.beginPath();
+      ctx.arc(last.x, last.y, 3.2, 0, Math.PI * 2);
+      ctx.fillStyle = spec.stroke;
+      ctx.fill();
+      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = '#0e1117';
+      ctx.stroke();
+    }
+
+    canvas._plotMeta = { padL, plotW, count: pts.length };
+  }
+
+  function renderAllCharts() {
+    if (appState.activeTab !== 'dashboard') return;
+    const history = (appState.telemetry && appState.telemetry.history) || [];
+    const cfg = appState.config || {};
+    const targetW = cfg.targetPowerW || 68;
+    const tempCap = cfg.tempLimit || 83;
+
+    renderMetricCanvas('canvasHashrate', 'tipHashrate', history, {
+      key: 'hashrateTh',
+      stroke: '#2dd4bf',
+      fillTop: 'rgba(45, 212, 191, 0.18)',
+      unit: 'TH/s',
+      decimals: 2,
+      fixedMin: 0,
+      minCeiling: 20,
+      formatTick: (v) => (Math.abs(v - Math.round(v)) < 1e-6 ? String(Math.round(v)) : v.toFixed(1)),
+    });
+
+    renderMetricCanvas('canvasTemp', 'tipTemp', history, {
+      key: 'tempC',
+      stroke: '#f59e0b',
+      fillTop: 'rgba(245, 158, 11, 0.16)',
+      unit: '°C',
+      decimals: 0,
+      fixedMin: 20,
+      minCeiling: Math.max(85, tempCap + 5),
+      refValue: tempCap,
+      refColor: 'rgba(239, 68, 68, 0.45)',
+      refLabel: `${tempCap}°C cap`,
+      refLabelColor: '#f87171',
+      formatTick: (v) => `${Math.round(v)}°`,
+    });
+
+    renderMetricCanvas('canvasPower', 'tipPower', history, {
+      key: 'powerW',
+      stroke: '#60a5fa',
+      fillTop: 'rgba(96, 165, 250, 0.18)',
+      unit: 'W',
+      decimals: 1,
+      fixedMin: 0,
+      minCeiling: Math.max(80, targetW + 15),
+      includeRef: true,
+      refValue: targetW,
+      refColor: 'rgba(45, 212, 191, 0.5)',
+      refLabel: `${Math.round(targetW)}W target`,
+      refLabelColor: '#2dd4bf',
+      formatTick: (v) => `${Math.round(v)}W`,
+    });
+
+    // Update chart footer stats (min / avg / peak)
+    if (history.length > 0) {
+      const hrs = history.map((p) => Number(p.hashrateTh || 0));
+      const activeHrs = hrs.filter((v) => v > 0);
+      const hrAvg = activeHrs.length ? activeHrs.reduce((a, b) => a + b, 0) / activeHrs.length : 0;
+      const hrPeak = Math.max(...hrs);
+      $('statHashAvg').textContent = `${hrAvg.toFixed(1)} TH/s`;
+      $('statHashPeak').textContent = `${hrPeak.toFixed(1)} TH/s`;
+      const spanMin = Math.max(1, Math.round((history[history.length - 1].ts - history[0].ts) / 60));
+      $('statHashSpan').textContent = `${spanMin}m window`;
+
+      const temps = history.map((p) => Number(p.tempC || 0)).filter((v) => v > 0);
+      $('statTempMin').textContent = temps.length ? `${Math.min(...temps)}°C` : '--';
+      $('statTempPeak').textContent = temps.length ? `${Math.max(...temps)}°C` : '--';
+      $('statTempLimit').textContent = `Cap ${tempCap}°C`;
+
+      const pwrs = history.map((p) => Number(p.powerW || 0)).filter((v) => v > 0);
+      const pAvg = pwrs.length ? pwrs.reduce((a, b) => a + b, 0) / pwrs.length : 0;
+      const pPeak = pwrs.length ? Math.max(...pwrs) : 0;
+      $('statPowerAvg').textContent = pwrs.length ? `${pAvg.toFixed(1)}W` : '--';
+      $('statPowerPeak').textContent = pwrs.length ? `${pPeak.toFixed(1)}W` : '--';
+    }
+  }
+
+  function wireChartHoverSync() {
+    document.querySelectorAll('.canvas-wrap').forEach((wrap) => {
+      const canvas = wrap.querySelector('canvas');
+      wrap.addEventListener('mousemove', (e) => {
+        const meta = canvas._plotMeta;
+        if (!meta || meta.count < 2) {
+          appState.hoverIdx = null;
+          return;
+        }
+        const rect = wrap.getBoundingClientRect();
+        const x = e.clientX - rect.left;
+        const t = Math.max(0, Math.min(1, (x - meta.padL) / Math.max(1, meta.plotW)));
+        const idx = Math.round(t * (meta.count - 1));
+        if (appState.hoverIdx !== idx) {
+          appState.hoverIdx = idx;
+          renderAllCharts();
+        }
+      });
+      wrap.addEventListener('mouseleave', () => {
+        if (appState.hoverIdx !== null) {
+          appState.hoverIdx = null;
+          renderAllCharts();
+        }
+      });
+    });
+
+    const grid = document.querySelector('.charts-grid');
+    if (grid && typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(() => requestAnimationFrame(renderAllCharts));
+      ro.observe(grid);
+    }
+  }
+
+  // ---------- UI Renderers ----------
 
   function renderAdminState() {
     const pill = $('adminBadgeBtn');
@@ -85,7 +463,7 @@
     if (appState.isAdmin) {
       pill.classList.add('is-admin');
       txt.textContent = 'Administrator';
-      pill.title = 'Running elevated — NVML GPU clock locking enabled';
+      pill.title = 'Running elevated — NVML clock locking enabled';
     } else {
       pill.classList.remove('is-admin');
       txt.textContent = 'Standard · Elevate';
@@ -93,15 +471,31 @@
     }
 
     const cfg = appState.config;
-    const needsAdmin = cfg && (cfg.coreClock > 0 || cfg.coreOffset !== 0 || cfg.memClock > 0 || cfg.vddcOffset < 0 || cfg.powerLimit > 0 || cfg.fanSpeed > 0);
+    const needsAdmin =
+      cfg &&
+      (cfg.coreClock > 0 ||
+        cfg.coreOffset !== 0 ||
+        cfg.memClock > 0 ||
+        cfg.vddcOffset < 0 ||
+        cfg.powerLimit > 0 ||
+        cfg.fanSpeed > 0);
     $('adminTuneBanner').classList.toggle('hidden', appState.isAdmin || !needsAdmin);
+  }
+
+  function renderPresetDropdowns() {
+    $('quickPoolSelect').innerHTML = appState.poolPresets
+      .map((p) => `<option value="${p.id}">${p.name}</option>`)
+      .join('');
+
+    $('quickTuningSelect').innerHTML = appState.tuningPresets
+      .map((t) => `<option value="${t.id}">${t.name}</option>`)
+      .join('');
   }
 
   function renderConfigForms() {
     const cfg = appState.config;
     if (!cfg) return;
 
-    // Setup alert banner
     const missingMiner = !cfg.minerPath;
     const missingWallet = !cfg.walletAddress;
     const banner = $('setupBanner');
@@ -109,10 +503,10 @@
       banner.classList.remove('hidden');
       if (missingMiner && missingWallet) {
         $('setupBannerTitle').textContent = 'Finish initial setup';
-        $('setupBannerDesc').textContent = 'Point PearlDeck to SRBMiner-MULTI.exe and add your prl1p... Oyster address.';
+        $('setupBannerDesc').textContent = 'Select SRBMiner-MULTI.exe and add your prl1p... address.';
       } else if (missingMiner) {
         $('setupBannerTitle').textContent = 'SRBMiner-MULTI.exe not found';
-        $('setupBannerDesc').textContent = 'Select your SRBMiner-MULTI.exe binary in Console & Settings.';
+        $('setupBannerDesc').textContent = 'Locate SRBMiner-MULTI.exe in Console & Settings.';
       } else {
         $('setupBannerTitle').textContent = 'Pearl wallet address missing';
         $('setupBannerDesc').textContent = 'Fetch your prl1p... address from Oyster or paste it in Pool & Wallet.';
@@ -121,15 +515,15 @@
       banner.classList.add('hidden');
     }
 
-    // Active tuning profile badge
     const tp = appState.tuningPresets.find((t) => t.id === cfg.tuningPresetId);
-    $('profilePill').textContent = tp ? tp.name.split(' ')[0] : 'Custom';
+    $('profilePill').textContent = tp ? tp.name : 'Custom';
+    $('chartPowerTargetBadge').textContent = `Target ≤ ${Math.round(cfg.targetPowerW || 68)}W`;
+    $('tunerTargetInput').value = Math.round(cfg.targetPowerW || 68);
 
-    // Quick dropdowns
-    $('quickPoolSelect').value = cfg.poolPresetID || cfg.poolPresetId || 'custom';
-    $('quickTuningSelect').value = cfg.tuningPresetId || 'stock';
+    $('quickPoolSelect').value = cfg.poolPresetId || 'custom';
+    $('quickTuningSelect').value = cfg.tuningPresetId || 'custom';
 
-    // GPU & Tuning inputs
+    // Tuning inputs
     $('tuneMemClock').value = cfg.memClock || 0;
     $('tuneCoreClock').value = cfg.coreClock || 0;
     $('tuneCoreOffset').value = cfg.coreOffset || 0;
@@ -141,14 +535,14 @@
     $('tuneExtraArgs').value = cfg.extraArgs || '';
     $('tuneResetOc').checked = !!cfg.resetOc;
 
-    // Pool & Wallet inputs
+    // Pool & wallet inputs
     $('walletAddrInput').value = cfg.walletAddress || '';
     $('primaryPoolInput').value = cfg.primaryPool || '';
     $('failoverPoolInput').value = cfg.failoverPool || '';
     $('workerNameInput').value = cfg.workerName || '';
     $('poolPasswordInput').value = cfg.poolPassword || '';
     $('useTlsToggle').checked = !!cfg.useTls;
-    $('electricityCostInput').value = cfg.electricityCost ?? 0.20;
+    $('electricityCostInput').value = cfg.electricityCost ?? 0.2;
 
     // Settings inputs
     $('minerPathInput').value = cfg.minerPath || '';
@@ -158,45 +552,32 @@
     renderPresetCards();
     renderAdminState();
     refreshCommandPreview();
-  }
-
-  function renderPresetDropdowns() {
-    const qPool = $('quickPoolSelect');
-    qPool.innerHTML = appState.poolPresets
-      .map((p) => `<option value="${p.id}">${p.name}</option>`)
-      .join('');
-
-    const qTune = $('quickTuningSelect');
-    qTune.innerHTML = appState.tuningPresets
-      .map((t) => `<option value="${t.id}">${t.name}</option>`)
-      .join('');
+    renderAllCharts();
   }
 
   function renderPresetCards() {
     const cfg = appState.config || {};
 
-    // Tuning presets
     const tuneGrid = $('tuningPresetGrid');
     tuneGrid.innerHTML = appState.tuningPresets
       .map((t) => {
         const active = cfg.tuningPresetId === t.id ? 'active' : '';
         const badge = t.needsAdmin
-          ? `<span class="badge">Admin</span>`
-          : `<span class="badge badge-aqua">No Admin</span>`;
+          ? `<span class="tag">Admin</span>`
+          : `<span class="tag">Standard</span>`;
         const bits = [];
-        if (t.coreClock > 0) bits.push(`Core: ${t.coreClock}`);
-        bits.push(`VRAM: ${t.memClock > 0 ? t.memClock + ' MHz' : 'Stock'}`);
+        if (t.coreClock > 0) bits.push(`Core ${t.coreClock}`);
+        if (t.coreOffset) bits.push(`${t.coreOffset > 0 ? '+' : ''}${t.coreOffset}`);
+        bits.push(`VRAM ${t.memClock > 0 ? t.memClock : 'Stock'}`);
         if (t.vddcOffset < 0) bits.push(`${t.vddcOffset}mV`);
         return `
           <button class="preset-card ${active}" data-tuning-preset="${t.id}">
             <div class="preset-top">
-              <span class="preset-name">${t.Name || t.name}</span>
+              <span class="preset-name">${t.name}</span>
               ${badge}
             </div>
             <div class="preset-desc">${t.description}</div>
-            <div class="preset-meta mono">
-              <span>${bits.join(' · ')}</span>
-            </div>
+            <div class="preset-meta mono">${bits.join(' · ')}</div>
           </button>`;
       })
       .join('');
@@ -205,7 +586,6 @@
       btn.addEventListener('click', () => applyTuningPreset(btn.dataset.tuningPreset));
     });
 
-    // Pool presets
     const poolGrid = $('poolPresetGrid');
     poolGrid.innerHTML = appState.poolPresets
       .map((p) => {
@@ -215,13 +595,10 @@
           <button class="preset-card ${active}" data-pool-preset="${p.id}">
             <div class="preset-top">
               <span class="preset-name">${p.name}</span>
-              <span class="badge badge-aqua">${feeText}</span>
+              <span class="tag mono">${feeText}</span>
             </div>
-            <div class="preset-desc mono truncate">${p.primaryPool || 'Enter custom stratum host:port'}</div>
-            <div class="preset-meta mono">
-              <span>${p.useTls ? 'TLS Encrypted' : 'Plain TCP'}</span>
-              <span>Min: ${p.minPayoutPrl} PRL</span>
-            </div>
+            <div class="preset-desc mono truncate">${p.primaryPool || 'Custom stratum host:port'}</div>
+            <div class="preset-meta mono">${p.useTls ? 'TLS' : 'TCP'} · Min ${p.minPayoutPrl} PRL</div>
           </button>`;
       })
       .join('');
@@ -239,9 +616,9 @@
 
     const labels = {
       stopped: 'Stopped',
-      starting: 'Starting...',
-      running: 'Mining Live',
-      stopping: 'Stopping...',
+      starting: 'Starting',
+      running: 'Mining',
+      stopping: 'Stopping',
       error: 'Error',
     };
     $('statusText').textContent = labels[state] || state;
@@ -276,59 +653,47 @@
 
     const hr = tel.hashrateTh || 0;
     const hr1m = tel.hashrate1mTh || hr;
-    const hr15m = tel.hashrate15mTh || hr;
     const temp = tel.tempC || 0;
     const fan = tel.fanPercent || 0;
     const power = tel.powerW || 0;
     const eff = tel.efficiencyThW || (power > 0 && hr > 0 ? hr / power : 0);
 
-    // Topbar readout
     $('topHashrate').textContent = `${hr.toFixed(2)} TH/s`;
+    $('topPower').textContent = power > 0 ? `${power.toFixed(0)} W` : '-- W';
 
-    // KPI 1: Hashrate & Daily estimate
+    // Chart headers
     $('kpiHashrate').innerHTML = `${hr.toFixed(2)} <span class="unit">TH/s</span>`;
-    $('kpiHash1m').textContent = hr1m.toFixed(2);
-    $('kpiHash15m').textContent = hr15m.toFixed(2);
+    $('chartHashAvgBadge').textContent = `1m ${hr1m.toFixed(1)}`;
+    $('kpiTemp').innerHTML = `${temp > 0 ? temp : '--'} <span class="unit">°C</span>`;
+    $('kpiFanBadge').textContent = `Fan ${fan}%`;
+    $('kpiPower').innerHTML = `${power > 0 ? power.toFixed(1) : '--'} <span class="unit">W</span>`;
+    $('statPowerClocks').textContent =
+      tel.coreClockMhz > 0 ? `${tel.coreClockMhz} / ${tel.memClockMhz} MHz` : '-- MHz';
+
+    // Overview strip
+    $('kpiEfficiency').innerHTML = `${eff > 0 ? eff.toFixed(3) : '--'} <span class="unit">TH/W</span>`;
 
     const pool = appState.pool;
     const estPrlPerTh = pool ? pool.estPrlPerThDay || 0 : 0;
     const priceUsd = pool ? pool.priceUsd || 0 : 0;
     const elecRate = appState.config ? appState.config.electricityCost || 0 : 0;
+    const powerCostDay = (power / 1000) * 24 * elecRate;
+    $('dashPowerCost').textContent = power > 0 ? `$${powerCostDay.toFixed(2)}/d` : '--';
 
     if (estPrlPerTh > 0 && hr > 0) {
       const prlDay = hr * estPrlPerTh;
       const usdDay = prlDay * priceUsd;
-      $('kpiEstDaily').textContent = priceUsd > 0
-        ? `~${prlDay.toFixed(2)} PRL ($${usdDay.toFixed(2)})/d`
-        : `~${prlDay.toFixed(2)} PRL/day`;
-      const powerCostDay = (power / 1000) * 24 * elecRate;
       const netDay = usdDay - powerCostDay;
-      $('dashPowerCost').textContent = `$${powerCostDay.toFixed(2)}`;
-      $('dashNetUsd').textContent = priceUsd > 0
-        ? `${netDay >= 0 ? '+' : '-'}$${Math.abs(netDay).toFixed(2)}`
-        : '--';
-      $('dashNetUsd').className = `mono ${netDay >= 0 ? 'positive' : 'danger'}`;
+      $('kpiEstDaily').innerHTML = `${prlDay.toFixed(2)} <span class="unit">PRL/d</span>`;
+      $('dashNetUsd').textContent =
+        priceUsd > 0 ? `${netDay >= 0 ? '+' : '-'}$${Math.abs(netDay).toFixed(2)}/d` : '--';
+      $('dashNetUsd').className = netDay >= 0 ? 'positive' : 'danger';
     } else if (estPrlPerTh > 0) {
-      $('kpiEstDaily').textContent = `${estPrlPerTh.toFixed(4)} PRL / TH / d`;
-      $('dashPowerCost').textContent = power > 0 ? `$${((power / 1000) * 24 * elecRate).toFixed(2)}` : '--';
-      $('dashNetUsd').textContent = 'Start mining';
-      $('dashNetUsd').className = 'mono muted';
+      $('kpiEstDaily').innerHTML = `${(estPrlPerTh * 100).toFixed(2)} <span class="unit">PRL/100T</span>`;
+      $('dashNetUsd').textContent = 'Idle';
+      $('dashNetUsd').className = 'muted';
     }
 
-    // KPI 2: Thermals & Power
-    $('kpiTemp').innerHTML = `${temp > 0 ? temp : '--'} <span class="unit">°C</span>`;
-    $('kpiFanBadge').textContent = `Fan ${fan}%`;
-    $('kpiPower').textContent = power > 0 ? `${power.toFixed(1)} W` : '-- W';
-    $('kpiEfficiency').textContent = eff > 0 ? `${eff.toFixed(3)} TH/W` : '-- TH/W';
-
-    const tempPct = Math.min(100, Math.max(0, ((temp - 25) / 65) * 100));
-    const tempBar = $('kpiTempBar');
-    tempBar.style.width = `${temp > 0 ? tempPct : 0}%`;
-    if (temp >= 80) tempBar.style.background = '#fb7185';
-    else if (temp >= 70) tempBar.style.background = '#fbbf24';
-    else tempBar.style.background = 'linear-gradient(90deg, #38e8d5, #60a5fa)';
-
-    // KPI 3: Shares & Pool
     const acc = tel.acceptedShares || 0;
     const rej = tel.rejectedShares || 0;
     const tot = acc + rej;
@@ -336,11 +701,12 @@
     $('kpiRejected').textContent = rej;
     $('kpiAcceptPct').textContent = tot > 0 ? `${((acc / tot) * 100).toFixed(1)}%` : '100%';
     $('kpiHwErr').textContent = tel.computeErrors || 0;
-    $('kpiPoolHost').textContent = tel.poolConnected || (appState.config?.primaryPool || 'Not connected');
-    $('kpiLatency').textContent = tel.poolLatencyMs > 0 ? `${tel.poolLatencyMs} ms` : (tel.poolConnected ? 'Connected' : '-- ms');
+    $('kpiPoolHost').textContent = tel.poolConnected || appState.config?.primaryPool || 'Not connected';
+    $('kpiLatency').textContent =
+      tel.poolLatencyMs > 0 ? `${tel.poolLatencyMs} ms` : tel.poolConnected ? 'Online' : '-- ms';
     $('kpiTlsBadge').textContent = appState.config?.useTls ? 'TLS' : 'TCP';
 
-    // Sidebar GPU mini card + GPU tab device list
+    // Sidebar + GPU tab
     const gpus = tel.gpus || [];
     if (gpus.length > 0) {
       const g0 = gpus[0];
@@ -354,8 +720,8 @@
         .map((g, i) => {
           const livePower = i === 0 && power > 0 ? power : g.powerDrawW;
           const liveTemp = i === 0 && temp > 0 ? temp : g.temperatureC;
-          const liveCore = i === 0 && tel.coreClockMHz > 0 ? tel.coreClockMHz : g.coreClockMHz;
-          const liveMem = i === 0 && tel.memClockMHz > 0 ? tel.memClockMHz : g.memClockMHz;
+          const liveCore = i === 0 && tel.coreClockMhz > 0 ? tel.coreClockMhz : g.coreClockMHz;
+          const liveMem = i === 0 && tel.memClockMhz > 0 ? tel.memClockMhz : g.memClockMHz;
           const vramPct = g.memTotalMiB > 0 ? Math.min(100, (g.memUsedMiB / g.memTotalMiB) * 100) : 0;
           return `
             <div class="gpu-item">
@@ -364,25 +730,25 @@
                   <div class="gpu-item-name">GPU ${g.index} · ${g.name}</div>
                   <div class="card-sub mono">PCI ${g.pciBusId} · VRAM ${g.memUsedMiB} / ${g.memTotalMiB} MiB (${vramPct.toFixed(0)}%)</div>
                 </div>
-                <span class="badge badge-aqua mono">${g.utilizationPct}% Util</span>
+                <span class="tag mono">${g.utilizationPct}% Util</span>
               </div>
               <div class="gpu-metrics-row mono">
                 <div class="gpu-metric"><span>Temperature</span><strong>${liveTemp}°C</strong></div>
-                <div class="gpu-metric"><span>Fan Speed</span><strong>${g.fanPercent}%</strong></div>
-                <div class="gpu-metric"><span>Power Draw</span><strong>${livePower.toFixed(1)}W / ${g.powerLimitW.toFixed(0)}W</strong></div>
-                <div class="gpu-metric"><span>Core Clock</span><strong>${liveCore} MHz</strong></div>
-                <div class="gpu-metric"><span>Memory Clock</span><strong>${liveMem} MHz</strong></div>
+                <div class="gpu-metric"><span>Fan</span><strong>${g.fanPercent}%</strong></div>
+                <div class="gpu-metric"><span>Power</span><strong>${livePower.toFixed(1)} / ${g.powerLimitW.toFixed(0)}W</strong></div>
+                <div class="gpu-metric"><span>Core</span><strong>${liveCore} MHz</strong></div>
+                <div class="gpu-metric"><span>VRAM</span><strong>${liveMem} MHz</strong></div>
                 <div class="gpu-metric"><span>Hashrate</span><strong class="accent">${i === 0 ? hr.toFixed(2) + ' TH/s' : '--'}</strong></div>
               </div>
             </div>`;
         })
         .join('');
     } else {
-      $('sideGpuName').textContent = 'No NVIDIA GPU detected';
+      $('sideGpuName').textContent = 'No NVIDIA GPU';
       $('gpuDeviceList').innerHTML = '<div class="empty-state">No NVIDIA GPU reported by nvidia-smi.</div>';
     }
 
-    renderChart();
+    renderAllCharts();
   }
 
   function renderPoolStats() {
@@ -392,18 +758,15 @@
     $('topPrice').textContent = p.priceUsd > 0 ? `PRL $${p.priceUsd.toFixed(2)}` : 'PRL $--';
     $('netPriceUsd').textContent = p.priceUsd > 0 ? `$${p.priceUsd.toFixed(3)}` : '--';
     $('netHeight').textContent = p.networkHeight > 0 ? p.networkHeight.toLocaleString() : '--';
-    $('dashNetHeight').textContent = p.networkHeight > 0 ? `#${p.networkHeight.toLocaleString()}` : '--';
+    $('dashNetHeight').textContent = p.networkHeight > 0 ? `#${p.networkHeight.toLocaleString()}` : '#--';
     $('netHashrate').textContent = p.networkHashrate > 0 ? formatHashrate(p.networkHashrate) : '--';
     $('netBlockReward').textContent = p.blockRewardPrl > 0 ? `${p.blockRewardPrl.toFixed(2)} PRL` : '--';
-    $('poolHashAndFee').textContent = p.poolHashrate > 0
-      ? `${formatHashrate(p.poolHashrate)} · ${p.poolFeePercent}% fee`
-      : '--';
-    $('poolMinersWorkers').textContent = p.poolMiners > 0
-      ? `${p.poolMiners.toLocaleString()} / ${p.poolWorkers.toLocaleString()}`
-      : '--';
-    $('poolEstPerTh').textContent = p.estPrlPerThDay > 0
-      ? `${p.estPrlPerThDay.toFixed(4)} PRL / day`
-      : '--';
+    $('poolHashAndFee').textContent =
+      p.poolHashrate > 0 ? `${formatHashrate(p.poolHashrate)} · ${p.poolFeePercent}%` : '--';
+    $('poolMinersWorkers').textContent =
+      p.poolMiners > 0 ? `${p.poolMiners.toLocaleString()} / ${p.poolWorkers.toLocaleString()}` : '--';
+    $('poolEstPerTh').textContent =
+      p.estPrlPerThDay > 0 ? `${p.estPrlPerThDay.toFixed(4)} PRL/d` : '--';
 
     const minPay = p.minPayoutPrl || 1.0;
     const pending = p.pendingBalancePrl || 0;
@@ -421,29 +784,30 @@
     $('poolPayoutBar').style.width = `${pct}%`;
     $('poolPayoutCaption').textContent = p.addressFound
       ? `${pct.toFixed(1)}% toward ${minPay.toFixed(2)} PRL auto-payout`
-      : `Waiting for first accepted share on pool (${minPay.toFixed(2)} PRL min payout)`;
+      : `Waiting for first accepted share (${minPay.toFixed(2)} PRL min payout)`;
 
     const updated = p.fetchedAt ? new Date(p.fetchedAt * 1000).toLocaleTimeString() : '--';
     $('poolLastUpdated').textContent = p.error
       ? `Partial update (${p.error})`
-      : `Live ${p.provider} stats · Updated ${updated}`;
+      : `${p.provider} · Updated ${updated}`;
 
     const wBox = $('poolWorkersBox');
     const wList = $('poolWorkersList');
     if (p.workers && p.workers.length > 0) {
       wBox.classList.remove('hidden');
       wList.innerHTML = p.workers
-        .map((w) => `
+        .map(
+          (w) => `
           <div class="worker-row mono">
             <span><span class="${w.online ? 'positive' : 'muted'}">●</span> ${w.name}</span>
             <span>${formatHashrate(w.hashrate)}</span>
-          </div>`)
+          </div>`
+        )
         .join('');
     } else {
       wBox.classList.add('hidden');
     }
 
-    // Re-render daily estimates on dashboard
     renderTelemetry();
   }
 
@@ -452,9 +816,9 @@
     if (!oy) return;
     const el = $('oysterStatusText');
     if (!oy.installed) {
-      el.textContent = 'Oyster CLI not detected locally — paste any prl1p... address above.';
+      el.textContent = 'Oyster CLI not detected locally.';
     } else if (oy.walletDbExists) {
-      const balStr = oy.hasBalance ? ` · Wallet balance: ${oy.balancePrl.toFixed(4)} PRL` : '';
+      const balStr = oy.hasBalance ? ` · Balance: ${oy.balancePrl.toFixed(4)} PRL` : '';
       el.textContent = `Oyster wallet detected${balStr}`;
     } else {
       el.textContent = 'Pearl CLI installed (run oystercli to initialize wallet).';
@@ -464,133 +828,19 @@
     if (oy.addresses && oy.addresses.length > 0) {
       chips.classList.remove('hidden');
       chips.innerHTML = oy.addresses
-        .map((a) => `<button class="addr-chip" data-addr="${a}" title="Use ${a}">${a.slice(0, 14)}…${a.slice(-8)}</button>`)
+        .map(
+          (a) =>
+            `<button class="addr-chip" data-addr="${a}" title="Use ${a}">${a.slice(0, 14)}…${a.slice(-8)}</button>`
+        )
         .join('');
       chips.querySelectorAll('[data-addr]').forEach((b) => {
         b.addEventListener('click', () => {
           $('walletAddrInput').value = b.dataset.addr;
-          showToast('Selected Oyster payout address. Save Pool Settings to apply.', 'success');
+          showToast('Selected Oyster address. Save Pool Settings to apply.', 'success');
         });
       });
     } else {
       chips.classList.add('hidden');
-    }
-  }
-
-  function renderChart() {
-    const svg = $('telemetrySvg');
-    const history = (appState.telemetry && appState.telemetry.history) || [];
-    const metric = appState.chartMetric;
-
-    const W = 840;
-    const H = 220;
-    const padL = 50;
-    const padR = 16;
-    const padT = 18;
-    const padB = 26;
-    const innerW = W - padL - padR;
-    const innerH = H - padT - padB;
-
-    const meta = {
-      hashrateTh: { color: '#38e8d5', grad: 'rgba(56, 232, 213, 0.32)', unit: 'TH/s', minFloor: 0 },
-      tempC: { color: '#fbbf24', grad: 'rgba(251, 191, 36, 0.28)', unit: '°C', minFloor: 20 },
-      powerW: { color: '#9b87ff', grad: 'rgba(155, 135, 255, 0.30)', unit: 'W', minFloor: 0 },
-    }[metric];
-
-    const values = history.map((pt) => Number(pt[metric] || 0));
-    let maxVal = Math.max(...values, meta.minFloor + 1);
-    let minVal = Math.min(...values, meta.minFloor);
-    if (metric === 'hashrateTh') {
-      minVal = 0;
-      maxVal = Math.max(maxVal * 1.15, 10);
-    } else if (metric === 'tempC') {
-      minVal = Math.max(0, Math.floor((minVal - 5) / 5) * 5);
-      maxVal = Math.max(85, Math.ceil((maxVal + 5) / 5) * 5);
-    } else {
-      minVal = 0;
-      maxVal = Math.max(maxVal * 1.15, 50);
-    }
-
-    const span = Math.max(1, maxVal - minVal);
-    const gridLines = 4;
-    let gridSvg = '';
-    for (let i = 0; i <= gridLines; i++) {
-      const y = padT + (innerH / gridLines) * i;
-      const val = maxVal - (span / gridLines) * i;
-      gridSvg += `<line x1="${padL}" y1="${y.toFixed(1)}" x2="${W - padR}" y2="${y.toFixed(1)}" stroke="rgba(148,179,232,0.1)" stroke-dasharray="3 4"/>`;
-      gridSvg += `<text x="${padL - 8}" y="${(y + 4).toFixed(1)}" fill="#647696" font-size="10.5" font-family="Cascadia Mono, monospace" text-anchor="end">${val.toFixed(metric === 'hashrateTh' ? 1 : 0)}</text>`;
-    }
-
-    if (history.length < 2) {
-      svg.innerHTML = `
-        ${gridSvg}
-        <text x="${W / 2}" y="${H / 2}" fill="#647696" font-size="13" text-anchor="middle" font-family="Segoe UI, sans-serif">
-          Collecting live samples...
-        </text>`;
-      return;
-    }
-
-    const pts = history.map((pt, idx) => {
-      const x = padL + (idx / Math.max(1, history.length - 1)) * innerW;
-      const v = Number(pt[metric] || 0);
-      const y = padT + innerH - ((v - minVal) / span) * innerH;
-      return { x, y, v, ts: pt.ts };
-    });
-
-    const linePath = pts.map((p, i) => `${i === 0 ? 'M' : 'L'}${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
-    const areaPath = `${linePath} L${pts[pts.length - 1].x.toFixed(1)},${(padT + innerH).toFixed(1)} L${pts[0].x.toFixed(1)},${(padT + innerH).toFixed(1)} Z`;
-    const last = pts[pts.length - 1];
-
-    const firstTime = new Date(pts[0].ts * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-    const lastTime = new Date(last.ts * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-
-    svg.innerHTML = `
-      <defs>
-        <linearGradient id="chartGrad" x1="0" y1="0" x2="0" y2="1">
-          <stop offset="0%" stop-color="${meta.grad}" />
-          <stop offset="100%" stop-color="rgba(9,13,22,0)" />
-        </linearGradient>
-      </defs>
-      ${gridSvg}
-      <path d="${areaPath}" fill="url(#chartGrad)" />
-      <path d="${linePath}" fill="none" stroke="${meta.color}" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round" />
-      <circle cx="${last.x.toFixed(1)}" cy="${last.y.toFixed(1)}" r="4.5" fill="${meta.color}" stroke="#090d16" stroke-width="2" />
-      <text x="${padL}" y="${H - 6}" fill="#647696" font-size="10.5" font-family="Cascadia Mono, monospace">${firstTime}</text>
-      <text x="${W - padR}" y="${H - 6}" fill="#647696" font-size="10.5" font-family="Cascadia Mono, monospace" text-anchor="end">${lastTime} · ${last.v.toFixed(metric === 'hashrateTh' ? 2 : 1)} ${meta.unit}</text>
-    `;
-
-    svg._chartPts = pts;
-    svg._chartUnit = meta.unit;
-  }
-
-  function renderLogs() {
-    const filter = appState.logFilter.trim().toLowerCase();
-    const filtered = filter
-      ? appState.logs.filter((l) => l.text.toLowerCase().includes(filter))
-      : appState.logs;
-
-    const makeRow = (l) => {
-      const escaped = l.text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-      return `<div class="log-line ${l.level || 'info'}"><span class="log-ts">${l.timestamp}</span><span class="log-msg">${escaped}</span></div>`;
-    };
-
-    const fullBox = $('fullConsole');
-    if (filtered.length === 0) {
-      fullBox.innerHTML = '<div class="console-empty">No matching console output.</div>';
-    } else {
-      fullBox.innerHTML = filtered.map(makeRow).join('');
-      if ($('autoScrollCheck').checked) {
-        fullBox.scrollTop = fullBox.scrollHeight;
-      }
-    }
-
-    const miniBox = $('miniConsole');
-    const tail = appState.logs.slice(-10);
-    if (tail.length === 0) {
-      miniBox.innerHTML = '<div class="console-empty">Miner is idle. Click <b>Start Mining</b> to begin.</div>';
-    } else {
-      miniBox.innerHTML = tail.map(makeRow).join('');
-      miniBox.scrollTop = miniBox.scrollHeight;
     }
   }
 
@@ -610,7 +860,9 @@
       $('tunerStatusMsg').textContent = t.message || 'Running auto-tuner...';
       const est = Math.max(1, t.estimatedSteps || 9);
       const cur = t.currentStep || 0;
-      $('tunerStepCounter').textContent = t.completed ? `Done (${(t.results || []).length} tested)` : `Step ${cur} / ~${est}`;
+      $('tunerStepCounter').textContent = t.completed
+        ? `Done (${(t.results || []).length} tested)`
+        : `Step ${cur} / ~${est}`;
       const pct = t.completed ? 100 : Math.min(95, (cur / est) * 100);
       $('tunerProgressBar').style.width = `${pct}%`;
     }
@@ -650,6 +902,35 @@
     }
   }
 
+  function renderLogs() {
+    const filter = appState.logFilter.trim().toLowerCase();
+    const filtered = filter
+      ? appState.logs.filter((l) => l.text.toLowerCase().includes(filter))
+      : appState.logs;
+
+    const makeRow = (l) => {
+      const escaped = l.text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      return `<div class="log-line ${l.level || 'info'}"><span class="log-ts">${l.timestamp}</span><span class="log-msg">${escaped}</span></div>`;
+    };
+
+    const fullBox = $('fullConsole');
+    if (filtered.length === 0) {
+      fullBox.innerHTML = '<div class="console-empty">No matching console output.</div>';
+    } else {
+      fullBox.innerHTML = filtered.map(makeRow).join('');
+      if ($('autoScrollCheck').checked) fullBox.scrollTop = fullBox.scrollHeight;
+    }
+
+    const miniBox = $('miniConsole');
+    const tail = appState.logs.slice(-8);
+    if (tail.length === 0) {
+      miniBox.innerHTML = '<div class="console-empty">Miner is idle. Click Start Mining to begin.</div>';
+    } else {
+      miniBox.innerHTML = tail.map(makeRow).join('');
+      miniBox.scrollTop = miniBox.scrollHeight;
+    }
+  }
+
   async function refreshCommandPreview() {
     const api = goApi();
     if (!api || !appState.config) return;
@@ -667,6 +948,7 @@
       minerPath: $('minerPathInput').value.trim(),
       apiPort: parseInt($('apiPortInput').value, 10) || 21550,
       autoStartMining: $('autoStartToggle').checked,
+      targetPowerW: parseFloat($('tunerTargetInput').value) || 68,
 
       walletAddress: $('walletAddrInput').value.trim(),
       primaryPool: $('primaryPoolInput').value.trim(),
@@ -692,14 +974,16 @@
   async function saveCurrentConfig(restartAfter = false) {
     const api = goApi();
     if (!api) return;
+    // Backend NormalizePresets() preserves matching built-in preset IDs automatically.
     const cfg = gatherConfigFromUI();
     try {
       appState.config = await api.SaveConfig(cfg);
       renderConfigForms();
-      showToast('Settings saved.', 'success');
       if (restartAfter) {
         await api.RestartMining();
-        showToast('Miner restarted with updated settings.', 'success');
+        showToast('Saved and restarted miner.', 'success');
+      } else {
+        showToast('Settings saved.', 'success');
       }
     } catch (err) {
       showToast(`Save failed: ${err}`, 'error');
@@ -714,7 +998,7 @@
       renderConfigForms();
       showToast('Pool preset applied.', 'success');
     } catch (err) {
-      showToast(`Failed to apply pool preset: ${err}`, 'error');
+      showToast(`Pool preset error: ${err}`, 'error');
     }
   }
 
@@ -725,13 +1009,16 @@
       appState.config = await api.ApplyTuningPreset(presetId);
       renderConfigForms();
       const preset = appState.tuningPresets.find((t) => t.id === presetId);
+      const isRunning = appState.telemetry?.minerStatus?.state === 'running';
       if (preset && preset.needsAdmin && !appState.isAdmin) {
-        showToast('Preset selected — relaunch as Administrator for NVML clock locks.', 'info');
+        showToast('Profile loaded — relaunch as Administrator for NVML clock locks.', 'info');
+      } else if (isRunning) {
+        showToast(`Loaded "${preset ? preset.name : presetId}" — click Apply & Restart to activate.`, 'success');
       } else {
-        showToast(`Tuning profile set to ${preset ? preset.name : presetId}.`, 'success');
+        showToast(`Profile set to ${preset ? preset.name : presetId}.`, 'success');
       }
     } catch (err) {
-      showToast(`Failed to apply tuning preset: ${err}`, 'error');
+      showToast(`Tuning preset error: ${err}`, 'error');
     }
   }
 
@@ -745,7 +1032,7 @@
         showToast('Mining stopped.', 'info');
       } else {
         await api.StartMining();
-        showToast('Mining started!', 'success');
+        showToast('Mining started.', 'success');
       }
     } catch (err) {
       showToast(`Miner error: ${err}`, 'error');
@@ -786,46 +1073,7 @@
     $('adminBadgeBtn').addEventListener('click', relaunchAsAdmin);
     $('relaunchAdminBtn').addEventListener('click', relaunchAsAdmin);
 
-    // Chart metric switch
-    $('chartMetricTabs').querySelectorAll('.seg-btn').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        $('chartMetricTabs').querySelectorAll('.seg-btn').forEach((b) => b.classList.remove('active'));
-        btn.classList.add('active');
-        appState.chartMetric = btn.dataset.metric;
-        renderChart();
-      });
-    });
-
-    // Chart hover tooltip
-    const chartWrap = $('telemetryChartWrap');
-    const tooltip = $('chartTooltip');
-    chartWrap.addEventListener('mousemove', (e) => {
-      const svg = $('telemetrySvg');
-      const pts = svg._chartPts;
-      if (!pts || pts.length < 2) {
-        tooltip.classList.add('hidden');
-        return;
-      }
-      const rect = chartWrap.getBoundingClientRect();
-      const relX = ((e.clientX - rect.left) / rect.width) * 840;
-      let nearest = pts[0];
-      let bestDist = Infinity;
-      for (const p of pts) {
-        const d = Math.abs(p.x - relX);
-        if (d < bestDist) {
-          bestDist = d;
-          nearest = p;
-        }
-      }
-      const tStr = new Date(nearest.ts * 1000).toLocaleTimeString();
-      tooltip.textContent = `${tStr}  ·  ${nearest.v.toFixed(appState.chartMetric === 'hashrateTh' ? 2 : 1)} ${svg._chartUnit}`;
-      tooltip.classList.remove('hidden');
-      const left = Math.min(rect.width - 170, Math.max(10, e.clientX - rect.left + 12));
-      const top = Math.max(8, e.clientY - rect.top - 34);
-      tooltip.style.left = `${left}px`;
-      tooltip.style.top = `${top}px`;
-    });
-    chartWrap.addEventListener('mouseleave', () => tooltip.classList.add('hidden'));
+    wireChartHoverSync();
 
     // Quick selectors
     $('quickPoolSelect').addEventListener('change', (e) => applyPoolPreset(e.target.value));
@@ -857,7 +1105,7 @@
     $('quickSyncBatBtn').addEventListener('click', exportBat);
     $('exportBatBtn').addEventListener('click', exportBat);
 
-    // Live Auto-Tuner & Reset Clocks
+    // Auto-tuner & Reset Clocks
     document.querySelectorAll('[data-target-w]').forEach((btn) => {
       btn.addEventListener('click', () => {
         $('tunerTargetInput').value = btn.dataset.targetW;
@@ -893,15 +1141,10 @@
       }
     });
 
-    // Tuning save
-    $('saveTuningBtn').addEventListener('click', () => {
-      appState.config.tuningPresetId = 'custom';
-      saveCurrentConfig(false);
-    });
-    $('saveRestartTuningBtn').addEventListener('click', () => {
-      appState.config.tuningPresetId = 'custom';
-      saveCurrentConfig(true);
-    });
+    // Tuning save — preserves matching built-in preset ID!
+    $('applyPresetRestartBtn').addEventListener('click', () => saveCurrentConfig(true));
+    $('saveTuningBtn').addEventListener('click', () => saveCurrentConfig(false));
+    $('saveRestartTuningBtn').addEventListener('click', () => saveCurrentConfig(true));
 
     // Pool save
     $('savePoolBtn').addEventListener('click', () => saveCurrentConfig(false));
@@ -928,7 +1171,7 @@
     $('fetchOysterBtn').addEventListener('click', async () => {
       const btn = $('fetchOysterBtn');
       btn.disabled = true;
-      btn.textContent = 'Querying Oyster...';
+      btn.textContent = 'Querying...';
       try {
         const info = await goApi().FetchOysterWallet();
         appState.oyster = info;
@@ -938,7 +1181,7 @@
           await saveCurrentConfig(false);
           showToast(info.message || 'Loaded address from Oyster.', 'success');
         } else {
-          showToast('Oyster wallet has no addresses yet — create one in oystercli.', 'info');
+          showToast('No addresses found in Oyster wallet.', 'info');
         }
       } catch (err) {
         showToast(`Oyster lookup failed: ${err}`, 'error');
@@ -948,7 +1191,7 @@
       }
     });
 
-    // Console & Settings actions
+    // Console & Settings
     $('logFilterInput').addEventListener('input', (e) => {
       appState.logFilter = e.target.value;
       renderLogs();
@@ -1019,7 +1262,7 @@
     window.runtime.EventsOn('wallet:discovered', (info) => {
       appState.oyster = info;
       renderOysterInfo();
-      showToast('Auto-detected your Pearl address from Oyster wallet!', 'success');
+      showToast('Auto-detected Pearl address from Oyster wallet.', 'success');
     });
 
     window.runtime.EventsOn('config:updated', (cfg) => {
@@ -1031,7 +1274,10 @@
       appState.tuner = snap;
       renderTuner();
       if (snap.completed && snap.winner) {
-        showToast(`Auto-Tuner applied winner: ${snap.winner.hashrateTh.toFixed(2)} TH/s @ ${snap.winner.avgPowerW.toFixed(1)}W!`, 'success');
+        showToast(
+          `Applied winner: ${snap.winner.hashrateTh.toFixed(2)} TH/s @ ${snap.winner.avgPowerW.toFixed(1)}W`,
+          'success'
+        );
       }
     });
   }
@@ -1039,7 +1285,6 @@
   async function init() {
     wireEvents();
 
-    // Wait briefly if Wails runtime is still binding
     for (let i = 0; i < 30 && !goApi(); i++) {
       await new Promise((r) => setTimeout(r, 50));
     }
@@ -1064,7 +1309,7 @@
       appState.tuner = boot.tuner;
       appState.logs = boot.logs || [];
 
-      $('appVersionBadge').textContent = `v${boot.appVersion || '1.1.0'}`;
+      $('appVersionBadge').textContent = `v${boot.appVersion || '1.2.0'}`;
       renderPresetDropdowns();
       renderConfigForms();
       renderOysterInfo();
