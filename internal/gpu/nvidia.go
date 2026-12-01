@@ -94,3 +94,19 @@ func parseFloat(s string) float64 {
 	}
 	return v
 }
+
+// ResetClocks clears any locked graphics and memory clocks via nvidia-smi (requires Admin).
+func ResetClocks(ctx context.Context) {
+	c1, cancel1 := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel1()
+	cmd1 := exec.CommandContext(c1, "nvidia-smi", "-rgc")
+	hideWindow(cmd1)
+	_ = cmd1.Run()
+
+	c2, cancel2 := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel2()
+	cmd2 := exec.CommandContext(c2, "nvidia-smi", "-rmc")
+	hideWindow(cmd2)
+	_ = cmd2.Run()
+}
+

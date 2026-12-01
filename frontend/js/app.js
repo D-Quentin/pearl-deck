@@ -9,6 +9,7 @@
     oyster: null,
     telemetry: null,
     pool: null,
+    tuner: null,
     logs: [],
     activeTab: 'dashboard',
     chartMetric: 'hashrateTh',
@@ -92,7 +93,7 @@
     }
 
     const cfg = appState.config;
-    const needsAdmin = cfg && (cfg.coreClock > 0 || cfg.coreOffset !== 0 || cfg.memClock > 0 || cfg.powerLimit > 0 || cfg.fanSpeed > 0);
+    const needsAdmin = cfg && (cfg.coreClock > 0 || cfg.coreOffset !== 0 || cfg.memClock > 0 || cfg.vddcOffset < 0 || cfg.powerLimit > 0 || cfg.fanSpeed > 0);
     $('adminTuneBanner').classList.toggle('hidden', appState.isAdmin || !needsAdmin);
   }
 
@@ -132,6 +133,7 @@
     $('tuneMemClock').value = cfg.memClock || 0;
     $('tuneCoreClock').value = cfg.coreClock || 0;
     $('tuneCoreOffset').value = cfg.coreOffset || 0;
+    $('tuneVddcOffset').value = cfg.vddcOffset || 0;
     $('tunePowerLimit').value = cfg.powerLimit || 0;
     $('tuneFanSpeed').value = cfg.fanSpeed || 0;
     $('tuneTempLimit').value = cfg.tempLimit || 83;
@@ -181,6 +183,10 @@
         const badge = t.needsAdmin
           ? `<span class="badge">Admin</span>`
           : `<span class="badge badge-aqua">No Admin</span>`;
+        const bits = [];
+        if (t.coreClock > 0) bits.push(`Core: ${t.coreClock}`);
+        bits.push(`VRAM: ${t.memClock > 0 ? t.memClock + ' MHz' : 'Stock'}`);
+        if (t.vddcOffset < 0) bits.push(`${t.vddcOffset}mV`);
         return `
           <button class="preset-card ${active}" data-tuning-preset="${t.id}">
             <div class="preset-top">
@@ -189,8 +195,7 @@
             </div>
             <div class="preset-desc">${t.description}</div>
             <div class="preset-meta mono">
-              <span>VRAM: ${t.memClock > 0 ? t.memClock + ' MHz' : 'Stock'}</span>
-              <span>Temp Cap: ${t.tempLimit}°C</span>
+              <span>${bits.join(' · ')}</span>
             </div>
           </button>`;
       })
@@ -589,6 +594,62 @@
     }
   }
 
+  function renderTuner() {
+    const t = appState.tuner;
+    if (!t) return;
+
+    const running = !!t.running;
+    $('startTunerBtn').classList.toggle('hidden', running);
+    $('stopTunerBtn').classList.toggle('hidden', !running);
+    $('tunerTargetInput').disabled = running;
+    $('tunerPhaseBadge').textContent = t.phase || (running ? 'Running' : 'Ready');
+
+    const hasActivity = running || t.completed || (t.results && t.results.length > 0);
+    $('tunerProgressBox').classList.toggle('hidden', !hasActivity);
+    if (hasActivity) {
+      $('tunerStatusMsg').textContent = t.message || 'Running auto-tuner...';
+      const est = Math.max(1, t.estimatedSteps || 9);
+      const cur = t.currentStep || 0;
+      $('tunerStepCounter').textContent = t.completed ? `Done (${(t.results || []).length} tested)` : `Step ${cur} / ~${est}`;
+      const pct = t.completed ? 100 : Math.min(95, (cur / est) * 100);
+      $('tunerProgressBar').style.width = `${pct}%`;
+    }
+
+    const results = t.results || [];
+    const wrap = $('tunerTableWrap');
+    const tbody = $('tunerResultsBody');
+    if (results.length > 0) {
+      wrap.classList.remove('hidden');
+      const statusLabels = {
+        winner: '★ WINNER',
+        pass: 'PASS',
+        'over-power': 'OVER W',
+        unstable: 'UNSTABLE',
+      };
+      tbody.innerHTML = results
+        .map((r) => {
+          const c = r.candidate || {};
+          const offStr = c.coreOffset >= 0 ? `+${c.coreOffset}` : `${c.coreOffset}`;
+          const rowClass = r.status === 'winner' ? 'row-winner' : '';
+          return `
+            <tr class="${rowClass}" title="${r.note || ''}">
+              <td>${r.step}</td>
+              <td>${c.label || '-'}</td>
+              <td>${c.coreClock} / ${offStr} / ${c.memClock} / ${c.vddcOffset}mV</td>
+              <td>${r.avgPowerW > 0 ? r.avgPowerW.toFixed(1) + 'W' : '--'}</td>
+              <td>${r.p90PowerW > 0 ? r.p90PowerW.toFixed(1) + 'W' : '--'}</td>
+              <td class="accent">${r.hashrateTh > 0 ? r.hashrateTh.toFixed(2) + ' TH/s' : '--'}</td>
+              <td>${r.efficiencyThW > 0 ? r.efficiencyThW.toFixed(3) : '--'}</td>
+              <td>${r.tempC > 0 ? r.tempC + '°C' : '--'}</td>
+              <td><span class="status-chip ${r.status}">${statusLabels[r.status] || r.status}</span></td>
+            </tr>`;
+        })
+        .join('');
+    } else {
+      wrap.classList.add('hidden');
+    }
+  }
+
   async function refreshCommandPreview() {
     const api = goApi();
     if (!api || !appState.config) return;
@@ -618,6 +679,7 @@
       memClock: parseInt($('tuneMemClock').value, 10) || 0,
       coreClock: parseInt($('tuneCoreClock').value, 10) || 0,
       coreOffset: parseInt($('tuneCoreOffset').value, 10) || 0,
+      vddcOffset: parseInt($('tuneVddcOffset').value, 10) || 0,
       powerLimit: parseInt($('tunePowerLimit').value, 10) || 0,
       fanSpeed: parseInt($('tuneFanSpeed').value, 10) || 0,
       tempLimit: parseInt($('tuneTempLimit').value, 10) || 0,
@@ -795,6 +857,42 @@
     $('quickSyncBatBtn').addEventListener('click', exportBat);
     $('exportBatBtn').addEventListener('click', exportBat);
 
+    // Live Auto-Tuner & Reset Clocks
+    document.querySelectorAll('[data-target-w]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        $('tunerTargetInput').value = btn.dataset.targetW;
+      });
+    });
+
+    $('startTunerBtn').addEventListener('click', async () => {
+      const targetW = parseFloat($('tunerTargetInput').value) || 68;
+      if (!appState.isAdmin) {
+        showToast('Administrator privileges required — click "Relaunch as Admin" first.', 'error');
+        $('adminTuneBanner').classList.remove('hidden');
+        return;
+      }
+      try {
+        await goApi().StartAutoTune(targetW);
+        showToast(`Live Auto-Tuner started (target ≤ ${targetW}W).`, 'success');
+      } catch (err) {
+        showToast(`Auto-Tuner error: ${err}`, 'error');
+      }
+    });
+
+    $('stopTunerBtn').addEventListener('click', async () => {
+      await goApi().StopAutoTune();
+      showToast('Stopping Auto-Tuner...', 'info');
+    });
+
+    $('resetClocksBtn').addEventListener('click', async () => {
+      try {
+        await goApi().ResetGPUClocks();
+        showToast('GPU core & memory clocks reset to factory defaults.', 'success');
+      } catch (err) {
+        showToast(`Reset failed: ${err}`, 'error');
+      }
+    });
+
     // Tuning save
     $('saveTuningBtn').addEventListener('click', () => {
       appState.config.tuningPresetId = 'custom';
@@ -928,6 +1026,14 @@
       appState.config = cfg;
       renderConfigForms();
     });
+
+    window.runtime.EventsOn('tuner:update', (snap) => {
+      appState.tuner = snap;
+      renderTuner();
+      if (snap.completed && snap.winner) {
+        showToast(`Auto-Tuner applied winner: ${snap.winner.hashrateTh.toFixed(2)} TH/s @ ${snap.winner.avgPowerW.toFixed(1)}W!`, 'success');
+      }
+    });
   }
 
   async function init() {
@@ -955,14 +1061,16 @@
       appState.oyster = boot.oyster;
       appState.telemetry = boot.telemetry;
       appState.pool = boot.pool;
+      appState.tuner = boot.tuner;
       appState.logs = boot.logs || [];
 
-      $('appVersionBadge').textContent = `v${boot.appVersion || '1.0.0'}`;
+      $('appVersionBadge').textContent = `v${boot.appVersion || '1.1.0'}`;
       renderPresetDropdowns();
       renderConfigForms();
       renderOysterInfo();
       renderTelemetry();
       renderPoolStats();
+      renderTuner();
       renderLogs();
     } catch (err) {
       showToast(`Bootstrap error: ${err}`, 'error');

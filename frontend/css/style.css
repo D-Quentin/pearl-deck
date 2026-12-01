@@ -1351,6 +1351,134 @@ select option {
   border-color: rgba(52, 211, 153, 0.5);
 }
 
+/* Live Auto-Tuner */
+.tuner-card {
+  background: linear-gradient(155deg, rgba(56, 232, 213, 0.09), rgba(18, 26, 44, 0.88) 45%, rgba(155, 135, 255, 0.08));
+  border-color: rgba(56, 232, 213, 0.28);
+}
+
+.tuner-controls {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.tuner-target-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: 1;
+  min-width: 280px;
+}
+
+.tuner-target-wrap label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.tuner-target-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.tuner-target-row input {
+  width: 96px;
+}
+
+.tuner-quick-targets {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.tuner-cta {
+  display: flex;
+  gap: 8px;
+}
+
+.tuner-progress {
+  margin-top: 16px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: rgba(9, 14, 25, 0.72);
+  border: 1px solid var(--border-subtle);
+}
+
+.tuner-progress-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  font-size: 12.5px;
+}
+
+.tuner-table-wrap {
+  margin-top: 14px;
+  overflow-x: auto;
+  border-radius: 11px;
+  border: 1px solid var(--border-subtle);
+  background: rgba(6, 10, 18, 0.82);
+}
+
+.tuner-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11.5px;
+}
+
+.tuner-table th,
+.tuner-table td {
+  padding: 8px 10px;
+  text-align: left;
+  border-bottom: 1px solid rgba(148, 179, 232, 0.08);
+  white-space: nowrap;
+}
+
+.tuner-table th {
+  font-size: 10.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-muted);
+  background: rgba(18, 26, 44, 0.7);
+}
+
+.tuner-table tr.row-winner {
+  background: rgba(52, 211, 153, 0.12);
+}
+
+.status-chip {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 700;
+}
+
+.status-chip.winner {
+  background: rgba(52, 211, 153, 0.22);
+  color: var(--emerald);
+}
+
+.status-chip.pass {
+  background: rgba(56, 232, 213, 0.16);
+  color: var(--pearl-aqua);
+}
+
+.status-chip.over-power {
+  background: rgba(251, 191, 36, 0.18);
+  color: var(--amber);
+}
+
+.status-chip.unstable {
+  background: rgba(251, 113, 133, 0.2);
+  color: var(--coral);
+}
+
 @keyframes slideIn {
   from { opacity: 0; transform: translateY(10px); }
   to { opacity: 1; transform: translateY(0); }

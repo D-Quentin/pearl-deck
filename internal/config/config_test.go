@@ -14,8 +14,11 @@ func TestBuildMinerArgs_DefaultAndTuning(t *testing.T) {
 		UseTLS:       true,
 		WalletAddr:   "prl1pexampleaddress0000000000000000000000000000000000000000",
 		WorkerName:   "rtx2080",
-		MemClock:     810,
-		TempLimit:    80,
+		CoreClock:    1170,
+		CoreOffset:   180,
+		MemClock:     405,
+		VddcOffset:   -60,
+		TempLimit:    78,
 		ResetOC:      true,
 	}
 
@@ -32,8 +35,11 @@ func TestBuildMinerArgs_DefaultAndTuning(t *testing.T) {
 		"--tls true,true",
 		"--wallet prl1pexampleaddress0000000000000000000000000000000000000000",
 		"--worker rtx2080",
-		"--gpu-mclock 810",
-		"--gpu-temperature-limit 80",
+		"--gpu-cclock 1170",
+		"--gpu-coffset 180",
+		"--gpu-mclock 405",
+		"--gpu-vddc-offset -60",
+		"--gpu-off-temperature 78",
 		"--gpu-reset-oc",
 		"--api-enable --api-port 21550",
 	}
@@ -41,6 +47,22 @@ func TestBuildMinerArgs_DefaultAndTuning(t *testing.T) {
 		if !strings.Contains(joined, tok) {
 			t.Errorf("expected %q in args: %s", tok, joined)
 		}
+	}
+}
+
+func TestBuildMinerArgs_VddcRequiresCoreClock(t *testing.T) {
+	cfg := Config{
+		PrimaryPool: "fr.pearl.herominers.com:1200",
+		WalletAddr:  "prl1pexample",
+		CoreClock:   0,
+		VddcOffset:  -50,
+	}
+	args, err := cfg.BuildMinerArgs(false)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if strings.Contains(strings.Join(args, " "), "--gpu-vddc-offset") {
+		t.Errorf("vddc-offset must not be passed when coreClock is unlocked")
 	}
 }
 
@@ -62,5 +84,9 @@ func TestNeedsAdminForOC(t *testing.T) {
 	tuned := Config{MemClock: 810}
 	if !tuned.NeedsAdminForOC() {
 		t.Errorf("memclock config should require admin")
+	}
+	undervolt := Config{VddcOffset: -50}
+	if !undervolt.NeedsAdminForOC() {
+		t.Errorf("vddc offset should require admin")
 	}
 }

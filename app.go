@@ -14,6 +14,7 @@ import (
 	"github.com/D-Quentin/pearl-deck/internal/miner"
 	"github.com/D-Quentin/pearl-deck/internal/pool"
 	"github.com/D-Quentin/pearl-deck/internal/sysutil"
+	"github.com/D-Quentin/pearl-deck/internal/tuner"
 	"github.com/D-Quentin/pearl-deck/internal/wallet"
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
@@ -61,13 +62,14 @@ type BootstrapData struct {
 	PoolPresets    []config.PoolPreset   `json:"poolPresets"`
 	TuningPresets  []config.TuningPreset `json:"tuningPresets"`
 	Oyster         wallet.OysterInfo     `json:"oyster"`
-	Telemetry      TelemetrySnapshot     `json:"telemetry"`
-	Pool           pool.Snapshot         `json:"pool"`
-	Logs           []miner.LogEntry      `json:"logs"`
-	CommandPreview string                `json:"commandPreview"`
+	Telemetry      TelemetrySnapshot      `json:"telemetry"`
+	Pool           pool.Snapshot          `json:"pool"`
+	Tuner          tuner.ProgressSnapshot `json:"tuner"`
+	Logs           []miner.LogEntry       `json:"logs"`
+	CommandPreview string                 `json:"commandPreview"`
 }
 
-const appVersion = "1.0.0"
+const appVersion = "1.1.0"
 
 // App is the main Wails-bound backend controller.
 type App struct {
@@ -77,6 +79,7 @@ type App struct {
 	mu        sync.RWMutex
 	cfg       config.Config
 	manager   *miner.Manager
+	tuner     *tuner.Engine
 	telemetry TelemetrySnapshot
 	history   []HistoryPoint
 	poolSnap  pool.Snapshot
@@ -94,6 +97,7 @@ func NewApp() *App {
 		isAdmin: sysutil.IsAdmin(),
 	}
 	a.manager = miner.NewManager(a.handleLog, a.handleState)
+	a.tuner = tuner.NewEngine(a.handleTunerUpdate)
 	return a
 }
 
@@ -124,10 +128,25 @@ func (a *App) startup(ctx context.Context) {
 }
 
 func (a *App) shutdown(ctx context.Context) {
+	if a.tuner != nil {
+		a.tuner.Stop()
+	}
 	if a.cancel != nil {
 		a.cancel()
 	}
 	_ = a.manager.Stop()
+	a.mu.RLock()
+	resetOC := a.isAdmin && a.cfg.ResetOC
+	a.mu.RUnlock()
+	if resetOC {
+		gpu.ResetClocks(context.Background())
+	}
+}
+
+func (a *App) handleTunerUpdate(snap tuner.ProgressSnapshot) {
+	if a.ctx != nil {
+		runtime.EventsEmit(a.ctx, "tuner:update", snap)
+	}
 }
 
 func (a *App) handleLog(entry miner.LogEntry) {
@@ -331,6 +350,7 @@ func (a *App) GetBootstrap() BootstrapData {
 		Oyster:         oy,
 		Telemetry:      tel,
 		Pool:           ps,
+		Tuner:          a.tuner.Progress(),
 		Logs:           a.manager.Logs(),
 		CommandPreview: cfg.FormatCommandLine(true),
 	}
@@ -398,6 +418,7 @@ func (a *App) ApplyTuningPreset(presetID string) (config.Config, error) {
 				cfg.CoreClock = t.CoreClock
 				cfg.CoreOffset = t.CoreOffset
 				cfg.MemClock = t.MemClock
+				cfg.VddcOffset = t.VddcOffset
 				cfg.PowerLimit = t.PowerLimit
 				cfg.FanSpeed = t.FanSpeed
 				cfg.TempLimit = t.TempLimit
@@ -411,6 +432,9 @@ func (a *App) ApplyTuningPreset(presetID string) (config.Config, error) {
 
 // StartMining launches SRBMiner-MULTI using the saved configuration.
 func (a *App) StartMining() error {
+	if a.tuner.IsRunning() {
+		return fmt.Errorf("stop the Auto-Tuner before starting manual mining")
+	}
 	a.mu.RLock()
 	cfg := a.cfg
 	a.mu.RUnlock()
@@ -419,15 +443,85 @@ func (a *App) StartMining() error {
 
 // StopMining stops the running SRBMiner-MULTI process cleanly.
 func (a *App) StopMining() error {
-	return a.manager.Stop()
+	if err := a.manager.Stop(); err != nil {
+		return err
+	}
+	a.mu.RLock()
+	resetOC := a.isAdmin && a.cfg.ResetOC
+	a.mu.RUnlock()
+	if resetOC {
+		gpu.ResetClocks(context.Background())
+	}
+	return nil
 }
 
 // RestartMining restarts SRBMiner-MULTI with the current saved configuration.
 func (a *App) RestartMining() error {
+	if a.tuner.IsRunning() {
+		return fmt.Errorf("stop the Auto-Tuner first")
+	}
 	a.mu.RLock()
 	cfg := a.cfg
 	a.mu.RUnlock()
+	if a.isAdmin && cfg.ResetOC {
+		gpu.ResetClocks(context.Background())
+	}
 	return a.manager.Restart(cfg)
+}
+
+// StartAutoTune runs the live 3-phase adaptive GPU power-target auto-tuner.
+func (a *App) StartAutoTune(targetPowerW float64) error {
+	if !a.isAdmin {
+		return fmt.Errorf("Administrator privileges are required for live auto-tuning — click 'Relaunch as Admin' first")
+	}
+	if a.tuner.IsRunning() {
+		return fmt.Errorf("auto-tuner is already running")
+	}
+	a.mu.RLock()
+	cfg := a.cfg
+	a.mu.RUnlock()
+
+	if _, err := cfg.BuildMinerArgs(true); err != nil {
+		return err
+	}
+
+	baseCtx := a.ctx
+	if baseCtx == nil {
+		baseCtx = context.Background()
+	}
+
+	go func() {
+		_ = a.tuner.Run(baseCtx, cfg, a.manager, targetPowerW, func(winCfg config.Config, win tuner.StepResult) {
+			saved, err := a.SaveConfig(winCfg)
+			if err == nil {
+				if a.ctx != nil {
+					runtime.EventsEmit(a.ctx, "config:updated", saved)
+				}
+				_, _ = a.ExportBatchScript()
+				_ = a.manager.Start(saved)
+			}
+		})
+	}()
+	return nil
+}
+
+// StopAutoTune cancels an in-progress live auto-tune sweep.
+func (a *App) StopAutoTune() {
+	a.tuner.Stop()
+}
+
+// GetAutoTuneProgress returns the latest live auto-tuner state and benchmark table.
+func (a *App) GetAutoTuneProgress() tuner.ProgressSnapshot {
+	return a.tuner.Progress()
+}
+
+// ResetGPUClocks clears locked GPU core and memory clocks back to NVIDIA factory defaults.
+func (a *App) ResetGPUClocks() error {
+	if !a.isAdmin {
+		return fmt.Errorf("Administrator privileges are required to reset GPU clocks")
+	}
+	gpu.ResetClocks(context.Background())
+	return nil
 }
 
 // GetTelemetry returns the latest cached telemetry snapshot.

@@ -286,10 +286,74 @@
                 <h2 class="card-title">Detected NVIDIA Hardware</h2>
                 <p class="card-sub">Polled continuously via NVML / nvidia-smi — active even when mining is stopped</p>
               </div>
-              <span class="badge badge-aqua mono" id="gpuDriverBadge">Driver --</span>
+              <div class="action-bar">
+                <button class="btn btn-xs btn-ghost" id="resetClocksBtn" title="Clear locked GPU clocks back to stock (Admin)">Reset Clocks</button>
+                <span class="badge badge-aqua mono" id="gpuDriverBadge">Driver --</span>
+              </div>
             </div>
             <div id="gpuDeviceList" class="gpu-device-list">
               <div class="empty-state">Probing GPU hardware...</div>
+            </div>
+          </div>
+
+          <!-- Live Power-Target Auto-Tuner Card -->
+          <div class="card tuner-card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Live Power-Target Auto-Tuner</h2>
+                <p class="card-sub">Automatically sweeps VRAM clocks (405/810 MHz), core clock bins, core offset &amp; undervolt live using 1s board-power sampling (~4 min)</p>
+              </div>
+              <span class="badge badge-aqua" id="tunerPhaseBadge">Ready</span>
+            </div>
+
+            <div class="tuner-controls">
+              <div class="tuner-target-wrap">
+                <label for="tunerTargetInput">Max Avg Board Power (W)</label>
+                <div class="tuner-target-row">
+                  <input type="number" id="tunerTargetInput" class="mono" min="45" max="300" step="1" value="68" />
+                  <div class="tuner-quick-targets">
+                    <button class="btn btn-xs btn-ghost" data-target-w="65">65W Silent</button>
+                    <button class="btn btn-xs btn-secondary" data-target-w="68">68W (&lt;70W)</button>
+                    <button class="btn btn-xs btn-ghost" data-target-w="95">95W Balanced</button>
+                    <button class="btn btn-xs btn-ghost" data-target-w="130">130W Perf</button>
+                  </div>
+                </div>
+                <small class="muted">68W target keeps average ≤ 68W and 90th-percentile board power ≤ 70W to avoid coil whine.</small>
+              </div>
+
+              <div class="tuner-cta">
+                <button class="btn btn-primary" id="startTunerBtn">Run Live Auto-Tuner</button>
+                <button class="btn btn-danger hidden" id="stopTunerBtn">Stop Auto-Tuner</button>
+              </div>
+            </div>
+
+            <div class="tuner-progress hidden" id="tunerProgressBox">
+              <div class="tuner-progress-top">
+                <span id="tunerStatusMsg">Initializing sweep...</span>
+                <span class="mono muted" id="tunerStepCounter">Step 0 / 9</span>
+              </div>
+              <div class="progress-track mt-12">
+                <div class="progress-fill progress-pearl" id="tunerProgressBar" style="width: 0%"></div>
+              </div>
+            </div>
+
+            <div class="tuner-table-wrap hidden" id="tunerTableWrap">
+              <table class="tuner-table mono">
+                <thead>
+                  <tr>
+                    <th>#</th>
+                    <th>Candidate</th>
+                    <th>Core / Off / VRAM / Vddc</th>
+                    <th>Avg W</th>
+                    <th>p90 W</th>
+                    <th>Hashrate</th>
+                    <th>TH/W</th>
+                    <th>Temp</th>
+                    <th>Status</th>
+                  </tr>
+                </thead>
+                <tbody id="tunerResultsBody"></tbody>
+              </table>
             </div>
           </div>
 
@@ -326,12 +390,17 @@
               <div class="field">
                 <label for="tuneCoreOffset">Core Clock Offset (MHz)</label>
                 <input type="number" id="tuneCoreOffset" min="-500" max="500" step="15" placeholder="0" />
-                <small>Signed offset (e.g. +100)</small>
+                <small>Positive shifts V/F curve (e.g. +180)</small>
+              </div>
+              <div class="field">
+                <label for="tuneVddcOffset">Core Voltage Offset (mV)</label>
+                <input type="number" id="tuneVddcOffset" min="-500" max="0" step="10" placeholder="0 (e.g. -60)" />
+                <small>Undervolt (-500..0 mV; requires locked Core)</small>
               </div>
               <div class="field">
                 <label for="tunePowerLimit">Power Limit (Watts)</label>
                 <input type="number" id="tunePowerLimit" min="0" max="600" step="5" placeholder="0 = default" />
-                <small>Hardware power cap (e.g. 170)</small>
+                <small>Hardware power cap (min ~105W on 2080)</small>
               </div>
               <div class="field">
                 <label for="tuneFanSpeed">Fixed Fan Speed (%)</label>
@@ -339,9 +408,9 @@
                 <small>0 uses automatic GPU fan curve</small>
               </div>
               <div class="field">
-                <label for="tuneTempLimit">Thermal Stop Limit (°C)</label>
+                <label for="tuneTempLimit">Thermal Cutoff (°C)</label>
                 <input type="number" id="tuneTempLimit" min="55" max="95" step="1" placeholder="83" />
-                <small>Stops GPU thread if exceeded</small>
+                <small>Turns off GPU thread if exceeded</small>
               </div>
             </div>
 

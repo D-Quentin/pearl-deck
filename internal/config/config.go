@@ -33,6 +33,7 @@ type TuningPreset struct {
 	CoreClock   int    `json:"coreClock"`   // MHz, 0 = stock
 	CoreOffset  int    `json:"coreOffset"`  // MHz, 0 = default
 	MemClock    int    `json:"memClock"`    // MHz, 0 = stock (810 / 405 for RTX 20xx efficiency)
+	VddcOffset  int    `json:"vddcOffset"`  // mV (-500..0), requires locked CoreClock
 	PowerLimit  int    `json:"powerLimit"`  // Watts, 0 = stock
 	FanSpeed    int    `json:"fanSpeed"`    // %, 0 = auto
 	TempLimit   int    `json:"tempLimit"`   // C, 0 = miner default
@@ -61,6 +62,7 @@ type Config struct {
 	CoreClock      int    `json:"coreClock"`
 	CoreOffset     int    `json:"coreOffset"`
 	MemClock       int    `json:"memClock"`
+	VddcOffset     int    `json:"vddcOffset"`
 	PowerLimit     int    `json:"powerLimit"`
 	FanSpeed       int    `json:"fanSpeed"`
 	TempLimit      int    `json:"tempLimit"`
@@ -168,6 +170,18 @@ func TuningPresets() []TuningPreset {
 			ResetOC:     false,
 		},
 		{
+			ID:          "silent-70w",
+			Name:        "Quiet <70W Starter",
+			Description: "Low-wattage starting profile (405 MHz VRAM, locked core + positive offset + undervolt). Use Live Auto-Tuner below to optimize for your exact card.",
+			NeedsAdmin:  true,
+			CoreClock:   1110,
+			CoreOffset:  150,
+			MemClock:    405,
+			VddcOffset:  -50,
+			TempLimit:   75,
+			ResetOC:     true,
+		},
+		{
 			ID:          "balanced-810",
 			Name:        "Efficient 810 MHz VRAM",
 			Description: "Locks memory clock to 810 MHz (recommended for RTX 2000/3000/4000 PearlHash). Cuts power & heat with minimal hashrate loss.",
@@ -188,7 +202,7 @@ func TuningPresets() []TuningPreset {
 		{
 			ID:          "custom",
 			Name:        "Custom Manual Tuning",
-			Description: "Fine-tune core clock, memory clock, power limit, fan speed, and thermal limit.",
+			Description: "Fine-tune core clock, core offset, voltage offset, memory clock, power limit, fan speed, and thermal limit.",
 			NeedsAdmin:  true,
 			TempLimit:   82,
 			ResetOC:     true,
@@ -357,7 +371,7 @@ func Save(cfg Config) error {
 
 // NeedsAdminForOC returns true if any configured tuning option requires NVML admin privileges.
 func (c Config) NeedsAdminForOC() bool {
-	return c.CoreClock > 0 || c.CoreOffset != 0 || c.MemClock > 0 || c.PowerLimit > 0 || c.FanSpeed > 0
+	return c.CoreClock > 0 || c.CoreOffset != 0 || c.MemClock > 0 || c.VddcOffset < 0 || c.PowerLimit > 0 || c.FanSpeed > 0
 }
 
 // BuildMinerArgs builds the exact SRBMiner-MULTI command-line arguments.
@@ -411,6 +425,14 @@ func (c Config) BuildMinerArgs(includeAPI bool) ([]string, error) {
 	if c.MemClock > 0 {
 		args = append(args, "--gpu-mclock", fmt.Sprintf("%d", c.MemClock))
 	}
+	// SRBMiner requires a fixed --gpu-cclock lock before applying --gpu-vddc-offset (-500..0 mV).
+	if c.VddcOffset < 0 && c.CoreClock > 0 {
+		v := c.VddcOffset
+		if v < -500 {
+			v = -500
+		}
+		args = append(args, "--gpu-vddc-offset", fmt.Sprintf("%d", v))
+	}
 	if c.PowerLimit > 0 {
 		args = append(args, "--gpu-plimit", fmt.Sprintf("%d", c.PowerLimit))
 	}
@@ -418,7 +440,7 @@ func (c Config) BuildMinerArgs(includeAPI bool) ([]string, error) {
 		args = append(args, "--gpu-fan", fmt.Sprintf("%d", c.FanSpeed))
 	}
 	if c.TempLimit > 0 {
-		args = append(args, "--gpu-temperature-limit", fmt.Sprintf("%d", c.TempLimit))
+		args = append(args, "--gpu-off-temperature", fmt.Sprintf("%d", c.TempLimit))
 	}
 	if c.ResetOC && c.NeedsAdminForOC() {
 		args = append(args, "--gpu-reset-oc")
