@@ -113,14 +113,14 @@
     if (opts.fixedMin === undefined) {
       minVal = Math.max(0, Math.floor((rawMin - 5) / 10) * 10);
     }
-    const step = niceStep(Math.max(maxVal - minVal, 1), 4);
+    const step = niceStep(Math.max(maxVal - minVal, opts.minSpan || 0.05), 4);
     const niceMin = Math.floor(minVal / step) * step;
     let niceMax = Math.ceil((maxVal * 1.06) / step) * step;
     if (niceMax <= niceMin) niceMax = niceMin + step * 4;
 
     const ticks = [];
     for (let v = niceMin; v <= niceMax + step * 0.001; v += step) {
-      ticks.push(Math.round(v * 100) / 100);
+      ticks.push(Math.round(v * 1000) / 1000);
     }
     return { min: niceMin, max: niceMax, ticks };
   }
@@ -211,7 +211,8 @@
     const plotW = W - padL - padR;
     const plotH = H - padT - padB;
 
-    const values = history.map((pt) => Number(pt[spec.key] || 0));
+    const getVal = (pt) => (spec.getValue ? spec.getValue(pt) : Number(pt[spec.key] || 0));
+    const values = history.map(getVal);
     const scale = computeScale(values, spec);
     const span = Math.max(1e-6, scale.max - scale.min);
     const yOf = (val) => padT + plotH - ((val - scale.min) / span) * plotH;
@@ -267,12 +268,15 @@
       return;
     }
 
-    const pts = history.map((pt, i) => ({
-      x: padL + (i / (history.length - 1)) * plotW,
-      y: yOf(Number(pt[spec.key] || 0)),
-      v: Number(pt[spec.key] || 0),
-      ts: pt.ts,
-    }));
+    const pts = history.map((pt, i) => {
+      const v = getVal(pt);
+      return {
+        x: padL + (i / (history.length - 1)) * plotW,
+        y: yOf(v),
+        v,
+        ts: pt.ts,
+      };
+    });
 
     // Subtle vertical fill under monotone curve
     ctx.save();
@@ -367,6 +371,26 @@
       formatTick: (v) => (Math.abs(v - Math.round(v)) < 1e-6 ? String(Math.round(v)) : v.toFixed(1)),
     });
 
+    const effVal = (pt) => {
+      if (pt.efficiencyThW > 0) return Number(pt.efficiencyThW);
+      const hr = Number(pt.hashrateTh || 0);
+      const pw = Number(pt.powerW || 0);
+      return pw > 0 && hr > 0 ? hr / pw : 0;
+    };
+
+    renderMetricCanvas('canvasEfficiency', 'tipEfficiency', history, {
+      key: 'efficiencyThW',
+      getValue: effVal,
+      stroke: '#a78bfa',
+      fillTop: 'rgba(167, 139, 250, 0.18)',
+      unit: 'TH/W',
+      decimals: 3,
+      fixedMin: 0,
+      minCeiling: 0.6,
+      minSpan: 0.1,
+      formatTick: (v) => (v === 0 ? '0' : v.toFixed(2).replace(/0$/, '')),
+    });
+
     renderMetricCanvas('canvasTemp', 'tipTemp', history, {
       key: 'tempC',
       stroke: '#f59e0b',
@@ -408,6 +432,14 @@
       $('statHashPeak').textContent = `${hrPeak.toFixed(1)} TH/s`;
       const spanMin = Math.max(1, Math.round((history[history.length - 1].ts - history[0].ts) / 60));
       $('statHashSpan').textContent = `${spanMin}m window`;
+
+      const effs = history.map(effVal);
+      const activeEffs = effs.filter((v) => v > 0);
+      const effAvg = activeEffs.length ? activeEffs.reduce((a, b) => a + b, 0) / activeEffs.length : 0;
+      const effPeak = effs.length ? Math.max(...effs) : 0;
+      $('statEffAvg').textContent = effAvg > 0 ? `${effAvg.toFixed(3)}` : '--';
+      $('statEffPeak').textContent = effPeak > 0 ? `${effPeak.toFixed(3)}` : '--';
+      $('statEffSpan').textContent = `${spanMin}m window`;
 
       const temps = history.map((p) => Number(p.tempC || 0)).filter((v) => v > 0);
       $('statTempMin').textContent = temps.length ? `${Math.min(...temps)}°C` : '--';
@@ -670,12 +702,19 @@
     $('statPowerClocks').textContent =
       tel.coreClockMhz > 0 ? `${tel.coreClockMhz} / ${tel.memClockMhz} MHz` : '-- MHz';
 
-    // Overview strip
-    $('kpiEfficiency').innerHTML = `${eff > 0 ? eff.toFixed(3) : '--'} <span class="unit">TH/W</span>`;
+    // Overview strip + Efficiency chart header
+    $('kpiEfficiency').innerHTML = `${eff > 0 ? eff.toFixed(3) : '0.000'} <span class="unit">TH/W</span>`;
 
     const pool = appState.pool;
     const estPrlPerTh = pool ? pool.estPrlPerThDay || 0 : 0;
     const priceUsd = pool ? pool.priceUsd || 0 : 0;
+    if (eff > 0 && estPrlPerTh > 0) {
+      // PRL per kWh = (TH/s / W) * 1000 W/kW * (PRL / TH / day) / 24 h/day
+      const prlPerKwh = eff * 1000 * (estPrlPerTh / 24);
+      $('chartEffPrlKwh').textContent = `${prlPerKwh.toFixed(3)} PRL/kWh`;
+    } else {
+      $('chartEffPrlKwh').textContent = '-- PRL/kWh';
+    }
     const elecRate = appState.config ? appState.config.electricityCost || 0 : 0;
     const powerCostDay = (power / 1000) * 24 * elecRate;
     $('dashPowerCost').textContent = power > 0 ? `$${powerCostDay.toFixed(2)}/d` : '--';
@@ -756,6 +795,9 @@
     if (!p) return;
 
     $('topPrice').textContent = p.priceUsd > 0 ? `PRL $${p.priceUsd.toFixed(2)}` : 'PRL $--';
+    $('kpiPrlPrice').innerHTML = p.priceUsd > 0
+      ? `$${p.priceUsd.toFixed(3)} <span class="unit">PRL</span>`
+      : `$-- <span class="unit">PRL</span>`;
     $('netPriceUsd').textContent = p.priceUsd > 0 ? `$${p.priceUsd.toFixed(3)}` : '--';
     $('netHeight').textContent = p.networkHeight > 0 ? p.networkHeight.toLocaleString() : '--';
     $('dashNetHeight').textContent = p.networkHeight > 0 ? `#${p.networkHeight.toLocaleString()}` : '#--';
@@ -1309,7 +1351,7 @@
       appState.tuner = boot.tuner;
       appState.logs = boot.logs || [];
 
-      $('appVersionBadge').textContent = `v${boot.appVersion || '1.2.0'}`;
+      $('appVersionBadge').textContent = `v${boot.appVersion || '1.3.0'}`;
       renderPresetDropdowns();
       renderConfigForms();
       renderOysterInfo();

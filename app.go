@@ -23,10 +23,11 @@ const maxHistoryPoints = 180
 
 // HistoryPoint stores a single time-series point for dashboard charts.
 type HistoryPoint struct {
-	Timestamp  int64   `json:"ts"`
-	HashrateTH float64 `json:"hashrateTh"`
-	TempC      int     `json:"tempC"`
-	PowerW     float64 `json:"powerW"`
+	Timestamp     int64   `json:"ts"`
+	HashrateTH    float64 `json:"hashrateTh"`
+	TempC         int     `json:"tempC"`
+	PowerW        float64 `json:"powerW"`
+	EfficiencyTHW float64 `json:"efficiencyThW"`
 }
 
 // TelemetrySnapshot combines live miner process state, SRBMiner API stats, and nvidia-smi metrics.
@@ -69,7 +70,7 @@ type BootstrapData struct {
 	CommandPreview string                 `json:"commandPreview"`
 }
 
-const appVersion = "1.2.0"
+const appVersion = "1.3.0"
 
 // App is the main Wails-bound backend controller.
 type App struct {
@@ -276,7 +277,7 @@ func (a *App) pollTelemetry() TelemetrySnapshot {
 			if g.FanSpeedPercent > 0 {
 				snap.FanPercent = g.FanSpeedPercent
 			}
-			if g.AsicPower > 0 {
+			if snap.PowerW == 0 && g.AsicPower > 0 {
 				snap.PowerW = g.AsicPower
 			}
 			if g.CoreClock > 0 {
@@ -309,10 +310,11 @@ func (a *App) pollTelemetry() TelemetrySnapshot {
 	}
 
 	point := HistoryPoint{
-		Timestamp:  snap.Timestamp,
-		HashrateTH: snap.HashrateTH,
-		TempC:      snap.TempC,
-		PowerW:     snap.PowerW,
+		Timestamp:     snap.Timestamp,
+		HashrateTH:    snap.HashrateTH,
+		TempC:         snap.TempC,
+		PowerW:        snap.PowerW,
+		EfficiencyTHW: snap.EfficiencyTHW,
 	}
 
 	a.mu.Lock()

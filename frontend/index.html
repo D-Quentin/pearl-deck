@@ -157,10 +157,10 @@
 
             <div class="card stat-tile">
               <div class="stat-tile-top">
-                <span class="tile-label">Network &amp; Efficiency</span>
+                <span class="tile-label">Network &amp; Price</span>
                 <span class="tag mono" id="dashNetHeight">#--</span>
               </div>
-              <div class="tile-value mono" id="kpiEfficiency">-- <span class="unit">TH/W</span></div>
+              <div class="tile-value mono" id="kpiPrlPrice">$-- <span class="unit">PRL</span></div>
               <div class="tile-foot mono">
                 <span>Accept: <b id="kpiAcceptPct">100%</b></span>
                 <span>HW Err: <b id="kpiHwErr">0</b></span>
@@ -168,7 +168,7 @@
             </div>
           </div>
 
-          <!-- Always-Visible 3-Metric Synchronized Charts -->
+          <!-- Always-Visible 4-Metric Synchronized Charts (2x2) -->
           <div class="charts-grid">
             <!-- Chart 1: Hashrate -->
             <div class="card chart-panel">
@@ -191,7 +191,28 @@
               </div>
             </div>
 
-            <!-- Chart 2: Temperature -->
+            <!-- Chart 2: Efficiency -->
+            <div class="card chart-panel">
+              <div class="chart-panel-head">
+                <div class="chart-title-row">
+                  <span class="series-dot" style="background: var(--c-eff);"></span>
+                  <span class="chart-metric-name">Efficiency</span>
+                </div>
+                <span class="tag mono" id="chartEffPrlKwh">-- PRL/kWh</span>
+              </div>
+              <div class="chart-big-val mono" id="kpiEfficiency">0.000 <span class="unit">TH/W</span></div>
+              <div class="canvas-wrap" data-chart-key="efficiencyThW">
+                <canvas id="canvasEfficiency"></canvas>
+                <div class="canvas-tooltip hidden mono" id="tipEfficiency"></div>
+              </div>
+              <div class="chart-panel-foot mono">
+                <span>Avg <b id="statEffAvg">--</b></span>
+                <span>Peak <b id="statEffPeak">--</b></span>
+                <span id="statEffSpan">TH/s per W</span>
+              </div>
+            </div>
+
+            <!-- Chart 3: Temperature -->
             <div class="card chart-panel">
               <div class="chart-panel-head">
                 <div class="chart-title-row">
@@ -212,7 +233,7 @@
               </div>
             </div>
 
-            <!-- Chart 3: Power -->
+            <!-- Chart 4: Power -->
             <div class="card chart-panel">
               <div class="chart-panel-head">
                 <div class="chart-title-row">
